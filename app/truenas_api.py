@@ -8,7 +8,7 @@ connections survive a restarted middleware or a network blip far better than
 one connection held open the whole time.
 
 Used twice: the primary's API runs the replication, and the backup box's own
-API (optional) shuts it down.
+API (optional) scrubs its pools, reports their health and shuts it down.
 
 Use wss:// (TLS). TrueNAS revokes an API key that is sent over plain ws://.
 """
@@ -177,6 +177,33 @@ class TrueNAS:
             return {}
 
         return rows[0].get("state") or {}
+
+    # ---- what the backup box's own API is used for ---------------------------
+
+    def pools(self) -> list[dict]:
+        """Every data pool (pool.query): status, healthy, size, allocated,
+        free, scan (the last or current scrub) and topology (per-disk errors)."""
+
+        with self.session() as conn:
+            return conn.call("pool.query") or []
+
+    def start_scrub(self, pool: str) -> int:
+        """Start a scrub; returns the job id. The job ends when the scrub does."""
+
+        with self.session() as conn:
+            job_id = conn.call("pool.scrub.scrub", pool, "START")
+
+        if not isinstance(job_id, int):
+            raise ApiError(f"pool.scrub.scrub returned {job_id!r}, not a job id")
+
+        return job_id
+
+    def alerts(self) -> list[dict]:
+        """The active alerts in the TrueNAS UI (alert.list). TrueNAS reads every
+        disk's SMART data itself and raises SMART* alerts from it."""
+
+        with self.session() as conn:
+            return conn.call("alert.list") or []
 
     def shutdown(self, reason: str) -> None:
         """Shut this TrueNAS down cleanly (system.shutdown, a job).

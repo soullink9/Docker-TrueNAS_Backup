@@ -53,6 +53,14 @@ def client(answers):
 
 class ApiTest(unittest.TestCase):
 
+    def test_backup_box_calls(self):
+        api, sockets = client({"auth.login_with_api_key": True, "pool.scrub.scrub": 9,
+                               "pool.query": [{"name": "tank"}], "alert.list": []})
+        self.assertEqual(api.start_scrub("tank"), 9)
+        self.assertEqual(sockets[0].sent[1]["params"], ["tank", "START"])
+        self.assertEqual(api.pools(), [{"name": "tank"}])
+        self.assertEqual(api.alerts(), [])
+
     def test_logs_in_and_runs_replication(self):
         api, sockets = client({"auth.login_with_api_key": True, "replication.run": 42})
         self.assertEqual(api.run_replication(7), 42)

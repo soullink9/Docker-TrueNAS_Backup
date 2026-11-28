@@ -1,10 +1,12 @@
 """
 Sends the result of a run to a Home Assistant webhook.
 
-The JSON body is {"status", "title", "message", "source", "target"}, where
-status is success, failure, warning or test. The Home Assistant blueprint in
+The JSON body is {"status", "title", "message", "backed_up", "source",
+"target"}. status is success, failure, warning or test. backed_up is true
+when every replication finished, even if the run ends in a warning (say, a
+nearly full pool). The Home Assistant blueprint in
 homeassistant/truenas-backup.yaml pushes everything except success to a
-phone, and records successes so a missed run can be noticed.
+phone, and records backed_up runs so a missed backup can be noticed.
 """
 
 from __future__ import annotations
@@ -30,22 +32,23 @@ class Notifier:
         self._open = opener
         self._sleep = sleep
 
-    def payload(self, status: str, title: str, message: str) -> dict:
+    def payload(self, status: str, title: str, message: str, backed_up: bool = False) -> dict:
         return {
             "status": status,
             "title": title,
             "message": message,
+            "backed_up": backed_up,
             "source": socket.gethostname(),
             "target": self.s.display_name,
         }
 
-    def send(self, status: str, title: str, message: str) -> bool:
+    def send(self, status: str, title: str, message: str, backed_up: bool = False) -> bool:
 
         if not self.s.ha_webhook_url:
             log.info("HA_WEBHOOK_URL is not set, so no notification was sent.")
             return False
 
-        body = json.dumps(self.payload(status, title, message)).encode()
+        body = json.dumps(self.payload(status, title, message, backed_up)).encode()
 
         request = urllib.request.Request(
             self.s.ha_webhook_url,

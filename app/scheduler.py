@@ -2,8 +2,13 @@
 """
 TrueNAS backup: the container's entry point.
 
-Waits for the next time in BACKUP_SCHEDULE (cron syntax, container TZ) and
-runs one backup cycle (backup.py), forever.
+Waits for the next time in BACKUP_SCHEDULE or SCRUB_SCHEDULE (cron syntax,
+container TZ) and runs one cycle (backup.py) for what is due, forever.
+
+  * Backup and scrub have their own schedules (e.g. weekly and monthly).
+    What is due is queued; when both are due together they share one cycle
+    (backup first, then scrub), so the box is only powered on once. One that
+    comes due while a cycle runs waits for it to end, then runs.
 
   * Checks the settings at start. If any are missing or wrong, the log lists
     them all and the container stays up but unhealthy, instead of
@@ -11,8 +16,8 @@ runs one backup cycle (backup.py), forever.
   * RUN_ON_START=true also runs one cycle right after the container starts.
   * A cycle runs in its own thread, so the status file the healthcheck reads
     stays fresh during a replication that takes hours.
-  * A run that is still going when the next one is due is skipped (the
-    backup.py lock), never started twice.
+  * A manual run (docker exec ... backup) holds the backup.py lock; a
+    scheduled run that starts meanwhile is skipped, never run twice.
   * Stops cleanly on Docker's stop signal. A cycle in progress is cut off;
     the replication itself keeps going on TrueNAS.
 """
@@ -58,8 +63,16 @@ class Scheduler:
         self.stop = threading.Event()
         self.worker: threading.Thread | None = None
         self.last: dict | None = None
-        self.next_run: datetime | None = None
-        self.schedule = None if problems else cronspec.parse(s.schedule)
+        # What is due and waiting for a free moment: "backup" and/or "scrub".
+        self.pending: set[str] = set()
+        # job -> its schedule and the next time it is due
+        self.schedules: dict[str, cronspec.Schedule] = {}
+        self.next: dict[str, datetime] = {}
+
+        if not problems:
+            self.schedules["backup"] = cronspec.parse(s.schedule)
+            if s.scrub_schedule:
+                self.schedules["scrub"] = cronspec.parse(s.scrub_schedule)
 
     # ---- status for healthcheck.py -------------------------------------------
 
@@ -70,7 +83,10 @@ class Scheduler:
             "version": version(),
             "problems": self.problems,
             "schedule": self.s.schedule,
-            "next_run": self.next_run.isoformat(timespec="minutes") if self.next_run else None,
+            "scrub_schedule": self.s.scrub_schedule or None,
+            "next_run": self.when("backup"),
+            "next_scrub": self.when("scrub"),
+            "pending": sorted(self.pending),
             "running": self.running,
             "last": self.last,
         }
@@ -83,40 +99,52 @@ class Scheduler:
         except OSError as exc:
             log.warning("Could not write %s: %s", HEALTH_FILE, exc)
 
+    def when(self, job: str) -> str | None:
+        return self.next[job].isoformat(timespec="minutes") if job in self.next else None
+
     @property
     def running(self) -> bool:
         return bool(self.worker and self.worker.is_alive())
 
     # ---- running a cycle -----------------------------------------------------
 
-    def start_cycle(self, reason: str) -> None:
+    def start_cycle(self, jobs: set[str], reason: str) -> None:
 
-        if self.running:
-            log.warning("The previous backup run is still going, so the %s run is skipped.", reason)
-            return
+        replicate, scrub = "backup" in jobs, "scrub" in jobs
+        what = " and ".join(j for j in ("backup", "scrub") if j in jobs)
 
         def work() -> None:
             started = datetime.now()
             try:
-                outcome = backup.run_locked(self.s)
+                outcome = backup.run_locked(self.s, replicate=replicate, scrub=scrub)
             except Exception as exc:  # noqa: BLE001  (never let a bug kill the scheduler)
-                log.exception("The backup run crashed.")
+                log.exception("The %s run crashed.", what)
                 backup.Notifier(self.s).send(
-                    "failure", "TrueNAS backup failed",
-                    f"The backup run crashed: {exc}. See the container log.",
+                    "failure", f"TrueNAS {what} failed",
+                    f"The {what} run crashed: {exc}. See the container log.",
                 )
                 outcome = backup.Outcome("failure", "crashed", str(exc))
             if outcome is not None:
                 self.last = {
+                    "jobs": what,
                     "started": started.isoformat(timespec="seconds"),
                     "finished": datetime.now().isoformat(timespec="seconds"),
                     "status": outcome.status,
                     "message": outcome.message,
                 }
 
-        log.info("Starting the %s backup run.", reason)
+        log.info("Starting the %s %s run.", reason, what)
         self.worker = threading.Thread(target=work, name="backup", daemon=True)
         self.worker.start()
+
+    def queue_due(self, now: datetime) -> None:
+        """Adds every job whose time has come to pending, and moves its next time on."""
+
+        for job, schedule in self.schedules.items():
+            if now >= self.next[job]:
+                self.pending.add(job)
+                self.next[job] = schedule.next_after(now)
+                log.info("%s due; next %s.", job.capitalize(), self.next[job].strftime("%a %Y-%m-%d %H:%M"))
 
     # ---- main loop -----------------------------------------------------------
 
@@ -139,20 +167,25 @@ class Scheduler:
         )
 
         if self.s.run_on_start:
-            self.start_cycle("start-up")
+            self.start_cycle({"backup"}, "start-up")
 
-        self.next_run = self.schedule.next_after(datetime.now())
-        log.info("Schedule '%s': next run %s.", self.s.schedule, self.next_run.strftime("%a %Y-%m-%d %H:%M"))
+        now = datetime.now()
+        for job, schedule in self.schedules.items():
+            self.next[job] = schedule.next_after(now)
+            log.info("%s schedule '%s': next %s.", job.capitalize(), schedule.text,
+                     self.next[job].strftime("%a %Y-%m-%d %H:%M"))
 
         while not self.stop.is_set():
 
             self.write_status()
             now = datetime.now()
 
-            if now >= self.next_run:
-                self.start_cycle("scheduled")
-                self.next_run = self.schedule.next_after(now)
-                log.info("Next run %s.", self.next_run.strftime("%a %Y-%m-%d %H:%M"))
+            self.queue_due(now)
+
+            # Run it all in one cycle as soon as no other cycle is running.
+            if self.pending and not self.running:
+                self.start_cycle(self.pending, "scheduled")
+                self.pending = set()
 
             self.stop.wait(TICK_SECONDS)
 

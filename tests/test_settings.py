@@ -55,6 +55,21 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertFalse(s.has_ipmi)
 
+    def test_scrub_and_health_settings(self):
+        s, problems = settings.load(GOOD)
+        self.assertEqual((s.scrub_schedule, s.backup_pools, s.space_warn_percent), ("", [], 80))
+        box = dict(GOOD, BACKUP_TRUENAS_URL="wss://192.168.1.20/api/current", BACKUP_TRUENAS_API_KEY="2-key")
+        s, problems = settings.load(dict(box, SCRUB_SCHEDULE="0 1 1 * *", BACKUP_POOLS="tank, cold"))
+        self.assertEqual(problems, [])
+        self.assertEqual(s.backup_pools, ["tank", "cold"])
+
+    def test_scrub_needs_the_box_api_and_a_good_schedule(self):
+        _, problems = settings.load(dict(GOOD, SCRUB_SCHEDULE="monthly", SPACE_WARN_PERCENT="150"))
+        text = " ".join(problems)
+        self.assertIn("SCRUB_SCHEDULE: 'monthly'", text)
+        self.assertIn("SCRUB_SCHEDULE needs the backup box's API", text)
+        self.assertIn("SPACE_WARN_PERCENT", text)
+
     def test_booleans(self):
         s, problems = settings.load(dict(GOOD, SHUTDOWN_ON_FAILURE="Yes", RUN_ON_START="1", HA_VERIFY_TLS="false"))
         self.assertEqual(problems, [])

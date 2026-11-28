@@ -4,9 +4,9 @@ The alerts are one automation, shipped as a blueprint: [`homeassistant/truenas-b
 
 It does three things:
 
-- **Failures, warnings and tests** from the container are pushed to the phone you pick, as time-sensitive notifications.
-- **Successes** are recorded in a helper, and pushed too if you turn that on.
-- **Missed runs**: on the days and time you choose (Mondays at 8:00 AM by default), it alerts you if no success was recorded in the last 12 hours. That catches what the container can't report itself: the primary down, the app stopped, the container crashed.
+- **Failures, warnings and tests** from the container are pushed to the phone you pick, as time-sensitive notifications. Failures are a failed replication or a scrub that found errors; warnings are the backup box's health (a nearly full pool, a SMART problem, disk errors) or a box that didn't shut down. Every report ends with each pool's state and used space, and the SMART status.
+- **Completed backups** are recorded in a helper (even when the run also has a warning), and successes are pushed too if you turn that on.
+- **Missed backups**: every day at the time you choose, it alerts you if no backup has succeeded for the number of days you set (8 by default, for a weekly backup). That catches what the container can't report itself: the backup box never powering on, the primary down, the app stopped, the container crashed. It repeats daily until a backup succeeds.
 
 ## Set it up
 
@@ -28,7 +28,7 @@ It does three things:
 
    Neither reachable? Copy the file to `/config/blueprints/automation/truenas-backup/truenas-backup.yaml` and reload blueprints.
 2. **Create the helper** (for the missed-run check): Settings > Devices & services > Helpers > Create helper > Date and/or time > **Date and time**, named `TrueNAS backup last success`.
-3. **Create the automation** from the blueprint (Blueprints > TrueNAS weekly backup alerts > Create automation) and fill in:
+3. **Create the automation** from the blueprint (Blueprints > TrueNAS backup alerts > Create automation) and fill in:
 
    | Field | What to put |
    |-------|-------------|
@@ -36,8 +36,8 @@ It does three things:
    | Phone to notify | Your phone (any Companion app device) |
    | Also notify on success | Off for failures only, on for every run |
    | Last success helper | The helper from step 2. Empty turns the missed-run check off. |
-   | Check on / Check at | The days `BACKUP_SCHEDULE` runs, and a time by which it should be done |
-   | Counts as missed after | How old the last success may be at check time. Default 12 h. |
+   | Alert after | Days without a successful backup before it alerts. Default 8 (weekly backup plus a day). |
+   | Check daily at | When the daily check runs. Default 9:00 AM. |
 
 4. **Point the container at it**: set `HA_WEBHOOK_URL` in `.env` to `http://<home-assistant-ip>:8123/api/webhook/<your-webhook-id>`, recreate the container, and run:
 
@@ -51,14 +51,16 @@ The webhook only accepts requests from your local network (`local_only`); the pr
 
 ## Updating the blueprint
 
-The blueprint's version is in its name, e.g. **TrueNAS weekly backup alerts v0.3.0** in Settings > Automations & scenes > Blueprints. It is the release in which the blueprint last changed, so it only goes up when there is something new to import. Compare it with the name at the top of [`homeassistant/truenas-backup.yaml`](../homeassistant/truenas-backup.yaml) on GitHub.
+The blueprint's version is in its name, e.g. **TrueNAS backup alerts v0.4.0** in Settings > Automations & scenes > Blueprints. It is the release in which the blueprint last changed, so it only goes up when there is something new to import. Compare it with the name at the top of [`homeassistant/truenas-backup.yaml`](../homeassistant/truenas-backup.yaml) on GitHub.
 
-Home Assistant remembers the URL it was imported from (the file itself also names the GitHub copy as its source). After a new release, open Settings > Automations & scenes > Blueprints, use the blueprint's menu > **Re-import blueprint**, and the automation picks up the change. Your field values stay as they are.
+Home Assistant remembers the URL it was imported from (the file itself also names the GitHub copy as its source). After a new release, open Settings > Automations & scenes > Blueprints, use the blueprint's menu > **Re-import blueprint**, and the automation picks up the change. Your field values stay as they are, except fields a release replaces.
+
+**From v0.3.0 to v0.4.0:** the missed-run check now runs daily and counts days instead of hours. After re-importing, open the automation and check **Alert after** and **Check daily at** (the old "Check on" and "Counts as missed after" fields are gone). Update the container to 0.4.0 at the same time: the blueprint records a backup when the container sends `backed_up`, which older containers don't.
 
 ## What the container sends
 
 ```json
-{"status": "failure", "title": "TrueNAS backup failed", "message": "Replication failed: ...", "source": "<container host>", "target": "backup TrueNAS"}
+{"status": "warning", "title": "TrueNAS backup needs a look", "message": "Replication succeeded. ...\nWarning: Pool tank is 91% full (warning at 80%).\ntank: ONLINE, 91% used, 9.0 TiB free\nSMART: no problems reported", "backed_up": true, "source": "<container host>", "target": "backup TrueNAS"}
 ```
 
-`status` is `success`, `failure`, `warning` (replication worked but the box didn't shut down) or `test`.
+`status` is `success`, `failure` (a replication failed, or a scrub found errors), `warning` (the box's health needs a look, or it didn't shut down) or `test`. `backed_up` is `true` when every replication finished; the missed-backup check counts those. The title says what ran: backup, scrub, or backup and scrub.

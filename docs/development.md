@@ -4,8 +4,9 @@
 
 ```
 app/
-  scheduler.py             container entry point: runs a cycle on BACKUP_SCHEDULE
-  backup.py                one backup cycle; also `docker exec ... backup` by hand
+  scheduler.py             container entry point: runs a cycle on BACKUP_SCHEDULE / SCRUB_SCHEDULE
+  backup.py                one cycle (backup and/or scrub); also `docker exec ... backup` by hand
+  health.py                the backup box's pool and SMART health, for the report
   settings.py              environment variables, checked at start
   cronspec.py              the cron-syntax schedule parser
   power.py                 power on/off: IPMI, Wake-on-LAN, the backup box's API

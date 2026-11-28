@@ -159,9 +159,10 @@ class NotifyTest(unittest.TestCase):
             seen.append(request)
             return Response()
 
-        self.assertTrue(Notifier(s, opener=opener).send("failure", "T", "M"))
+        self.assertTrue(Notifier(s, opener=opener).send("failure", "T", "M", backed_up=True))
         body = json.loads(seen[0].data)
         self.assertEqual(body["status"], "failure")
+        self.assertIs(body["backed_up"], True)
         self.assertEqual(body["message"], "M")
         self.assertEqual(seen[0].get_method(), "POST")
 

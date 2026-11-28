@@ -16,5 +16,8 @@ services:
     # dataset instead, e.g. /mnt/tank/apps/truenas-backup/.env
     env_file: .env
     environment:
-      TZ: America/New_York            # BACKUP_SCHEDULE uses this time zone
+      TZ: America/New_York            # both schedules use this time zone
       BACKUP_SCHEDULE: "0 1 * * mon"  # Mondays at 1:00 AM (cron syntax)
+      # Scrub the backup box's pools on the 1st of the month. Needs its API
+      # (BACKUP_TRUENAS_URL and BACKUP_TRUENAS_API_KEY in .env).
+      # SCRUB_SCHEDULE: "0 1 1 * *"

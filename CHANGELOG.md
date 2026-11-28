@@ -2,6 +2,19 @@
 
 Every release has a section here, newest first. Add it in the same commit that bumps `VERSION`: the build fails without one, and the section becomes the release notes on Gitea and GitHub.
 
+## [0.4.0] - 2026-11-28
+
+### Added
+
+- **Scheduled scrubs.** `SCRUB_SCHEDULE` (cron syntax, off by default) powers the backup box on to scrub its pools on its own schedule, e.g. monthly while backups run weekly. When a backup is due at the same time, both run in one power-on, backup first; a scrub that comes due during a backup waits for it. A scrub that finds errors is a failure alert. A scrub resumed after a reboot is followed instead of restarted. `SCRUB_TIMEOUT` (24 h) leaves the box on under a long scrub. `docker exec truenas-backup backup --scrub` / `--scrub-only` run one by hand. Needs the backup box's API.
+- **Disk health in every report.** After each backup or scrub, the report lists each backup-box pool's state, used and free space and disk read/write/checksum errors, and the SMART problems TrueNAS has raised. An unhealthy pool, disk errors, a SMART alert or a pool fuller than `SPACE_WARN_PERCENT` (80 by default, `0` = off) makes the result a warning. `BACKUP_POOLS` limits scrubs and the report to some pools. Needs the backup box's API.
+- The webhook payload has `backed_up`: `true` when every replication finished, even if the run ends in a warning.
+
+### Changed
+
+- **Missed-backup alert** (Home Assistant blueprint **v0.4.0**, renamed to "TrueNAS backup alerts"): it now checks every day and alerts when no backup has succeeded for a number of days you set (8 by default), instead of checking on set weekdays against a number of hours. It counts completed backups (`backed_up`), so a health warning no longer looks like a missed backup. After re-importing, check the automation's **Alert after** and **Check daily at** fields, and update the container at the same time.
+- Result titles say what ran ("TrueNAS backup succeeded", "TrueNAS scrub failed", "TrueNAS backup and scrub needs a look"), and messages end with how long the run took.
+
 ## [0.3.4] - 2026-11-26
 
 ### Fixed

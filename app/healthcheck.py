@@ -8,7 +8,7 @@ no problems. A failed backup does NOT make the container unhealthy: failures
 are reported to Home Assistant, and the next scheduled run tries again.
 
 Prints the problems and exits 1 when unhealthy, so `docker inspect` shows why.
-Run with --status to print the whole status (next run, last result).
+Run with --status to print the whole status (next backup and scrub, last result).
 """
 
 from __future__ import annotations
@@ -58,7 +58,10 @@ def main(argv: list[str]) -> int:
         print("unhealthy: " + "; ".join(found))
         return 1
 
-    print(f"healthy; next run {status.get('next_run') or 'not scheduled'}")
+    line = f"healthy; next backup {status.get('next_run') or 'not scheduled'}"
+    if status.get("next_scrub"):
+        line += f", next scrub {status['next_scrub']}"
+    print(line)
     return 0
 
 

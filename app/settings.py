@@ -36,6 +36,15 @@ class Settings:
     schedule: str = DEFAULT_SCHEDULE
     run_on_start: bool = False
 
+    # Scrubs of the backup box's pools, on their own schedule ("" = never)
+    scrub_schedule: str = ""
+    scrub_timeout: int = 86400
+
+    # Health report on the backup box: which pools ([] = all of them), and
+    # the used-space percentage that raises a warning (0 = never)
+    backup_pools: list[str] = field(default_factory=list)
+    space_warn_percent: int = 80
+
     # The backup box
     backup_host: str = ""
     backup_name: str = ""
@@ -156,8 +165,8 @@ def _str(env: Mapping[str, str], name: str, default: str = "") -> str:
     return (env.get(name) or default).strip()
 
 
-def parse_tasks(raw: str) -> list[str]:
-    """REPLICATION_TASKS: task names separated by commas, in run order."""
+def parse_list(raw: str) -> list[str]:
+    """A comma-separated list (REPLICATION_TASKS, BACKUP_POOLS), in order, no repeats."""
 
     names: list[str] = []
 
@@ -201,6 +210,10 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
     s = Settings(
         schedule=_str(env, "BACKUP_SCHEDULE", DEFAULT_SCHEDULE),
         run_on_start=_bool(env, "RUN_ON_START", False, problems),
+        scrub_schedule=_str(env, "SCRUB_SCHEDULE"),
+        scrub_timeout=_int(env, "SCRUB_TIMEOUT", 86400, problems, minimum=600),
+        backup_pools=parse_list(env.get("BACKUP_POOLS", "")),
+        space_warn_percent=_int(env, "SPACE_WARN_PERCENT", 80, problems),
         backup_host=_str(env, "BACKUP_HOST"),
         backup_name=_str(env, "BACKUP_NAME"),
         check_port=_int(env, "CHECK_PORT", 22, problems, minimum=1),
@@ -217,7 +230,7 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         truenas_url=_str(env, "TRUENAS_URL"),
         truenas_api_key=_str(env, "TRUENAS_API_KEY"),
         truenas_verify_tls=_bool(env, "TRUENAS_VERIFY_TLS", False, problems),
-        replication_tasks=parse_tasks(env.get("REPLICATION_TASKS", "")),
+        replication_tasks=parse_list(env.get("REPLICATION_TASKS", "")),
         replication_retries=_int(env, "REPLICATION_RETRIES", 1, problems),
         retry_wait=_int(env, "RETRY_WAIT", 300, problems),
         replication_timeout=_int(env, "REPLICATION_TIMEOUT", 43200, problems, minimum=60),
@@ -234,6 +247,17 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         cronspec.parse(s.schedule)
     except ValueError as exc:
         problems.append(f"BACKUP_SCHEDULE: {exc}")
+
+    if s.scrub_schedule:
+        try:
+            cronspec.parse(s.scrub_schedule)
+        except ValueError as exc:
+            problems.append(f"SCRUB_SCHEDULE: {exc}")
+        if not s.has_backup_api:
+            problems.append("SCRUB_SCHEDULE needs the backup box's API (BACKUP_TRUENAS_URL and BACKUP_TRUENAS_API_KEY)")
+
+    if s.space_warn_percent > 100:
+        problems.append(f"SPACE_WARN_PERCENT must be 0-100, not {s.space_warn_percent}")
 
     if not s.backup_host:
         problems.append("BACKUP_HOST is not set (the backup box's TrueNAS IP)")
