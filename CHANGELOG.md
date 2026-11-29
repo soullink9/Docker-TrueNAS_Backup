@@ -2,6 +2,18 @@
 
 Every release has a section here, newest first. Add it in the same commit that bumps `VERSION`: the build fails without one, and the section becomes the release notes on Gitea and GitHub.
 
+## [0.5.0] - 2026-11-29
+
+### Changed
+
+- **All pools scrub at the same time** instead of one after another, so a scrub run takes about as long as the biggest pool. A scrub that finds errors on one pool no longer hides the others' results.
+- Scrubs are followed through each pool's own scan state rather than the middleware job, so a scrub survives the backup box rebooting (ZFS resumes it at boot). The container waits up to `BOOT_TIMEOUT` (at least 5 minutes) for an unreachable TrueNAS API to come back, for replications too, instead of giving up after 10 failed checks.
+- `SCRUB_TIMEOUT` defaults to 48 h (was 24 h), for large pools.
+
+### Added
+
+- **Resuming interrupted runs.** The run in progress is kept in a journal on a new `state` volume (`/var/lib/truenas-backup`; add it from `compose.example.yaml`). If the primary or the container restarts mid-run, the run is resumed at start-up: replication runs again, a scrub still going is followed rather than restarted, one that finished meanwhile is reported, and the backup box is powered off as the original run would have. After three resumes in a row the run is dropped with an alert. See [Interruptions](docs/setup.md#interruptions).
+
 ## [0.4.0] - 2026-11-28
 
 ### Added

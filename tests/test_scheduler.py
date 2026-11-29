@@ -1,7 +1,9 @@
 """Tests for scheduler.py: backup and scrub on their own schedules."""
 
+import tempfile
 import unittest
 from datetime import datetime
+from pathlib import Path
 
 import support  # noqa: F401  (sets up the import path)
 
@@ -53,6 +55,40 @@ class QueueTest(unittest.TestCase):
 
     def test_no_scrub_schedule(self):
         self.assertNotIn("scrub", make(SCRUB_SCHEDULE="").schedules)
+
+
+class ResumeTest(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.journal = scheduler.backup.Journal(Path(self.dir.name) / "run.json")
+        self.sched = make()
+        self.started = []
+        self.sched.start_cycle = lambda jobs, reason, resume=None: self.started.append((jobs, reason, resume))
+        self.sent = []
+        self.real_send = scheduler.backup.Notifier.send
+        scheduler.backup.Notifier.send = lambda _self, *a, **k: self.sent.append(a)
+
+    def tearDown(self):
+        scheduler.backup.Notifier.send = self.real_send
+        self.dir.cleanup()
+
+    def test_nothing_to_resume(self):
+        self.sched.resume_interrupted(self.journal)
+        self.assertEqual(self.started, [])
+
+    def test_cut_off_run_is_resumed(self):
+        self.journal.write(jobs=["backup", "scrub"], started=1.0, was_on=False, resumes=0)
+        self.sched.resume_interrupted(self.journal)
+        self.assertEqual(self.started[0][0], {"backup", "scrub"})
+        self.assertEqual(self.started[0][1], "interrupted")
+
+    def test_gives_up_after_too_many_resumes(self):
+        self.journal.write(jobs=["scrub"], started=1.0, resumes=scheduler.backup.MAX_RESUMES)
+        self.sched.resume_interrupted(self.journal)
+        self.assertEqual(self.started, [])
+        self.assertIsNone(self.journal.read())
+        self.assertEqual(self.sent[0][0], "failure")
 
 
 if __name__ == "__main__":

@@ -22,14 +22,23 @@ Steps:
   3. Backup: run each replication task in REPLICATION_TASKS through the
      primary's TrueNAS API, wait for its job, and check the task's state is
      FINISHED. A failed task is retried REPLICATION_RETRIES times.
-  4. Scrub: scrub each pool on the backup box (BACKUP_POOLS, default all)
-     through its own API, one at a time, and check what each scrub found.
+  4. Scrub: scrub every pool on the backup box (BACKUP_POOLS, default all)
+     through its own API, all at the same time, and check what each found.
   5. Health: the backup box's pool states, used space and disk errors, and
      the SMART problems TrueNAS reports (health.py). Needs its API.
   6. Shut it down with the methods in POWER_OFF_ORDER that are configured
      (its own TrueNAS API, IPMI soft-off) and wait until it is off: IPMI's
      power status when available, else until it stops answering.
   7. Send the result to Home Assistant.
+
+Interruptions: a run in progress is written down in a journal on a volume.
+If the primary or the container restarts mid-run, the scheduler finds the
+journal at start and resumes the run: replication is run again (it only
+sends what is missing), a scrub still going on the backup box is followed
+rather than restarted, one that finished meanwhile is reported, and the box
+is powered off as the original run would have. If the backup box itself
+reboots mid-scrub, ZFS carries on with the scrub at boot, and the run waits
+up to BOOT_TIMEOUT for its API to come back.
 
 A failed replication or a scrub that found errors is a failure; health
 problems and a box that won't shut down are warnings. Only one cycle runs at
@@ -40,11 +49,13 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import logging
 import os
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -59,6 +70,14 @@ log = logging.getLogger("backup")
 
 LOCK_FILE = Path("/tmp/truenas-backup/run.lock")
 
+# The run in progress, kept on a volume so it outlives a restart of the
+# container or of the primary (see Journal).
+JOURNAL_FILE = Path("/var/lib/truenas-backup/run.json")
+
+# An interrupted run is resumed at most this many times, so a run that
+# always crashes the container doesn't loop forever.
+MAX_RESUMES = 3
+
 # How often a running replication or scrub is checked.
 POLL_SECONDS = 30
 
@@ -66,8 +85,9 @@ POLL_SECONDS = 30
 BOOT_POLL_SECONDS = 10
 SHUTDOWN_POLL_SECONDS = 15
 
-# How many API failures in a row are tolerated while a job runs.
-MAX_POLL_ERRORS = 10
+# How long the API may stay unreachable while a job runs (it may be
+# rebooting) before the job counts as lost. BOOT_TIMEOUT, if longer.
+MIN_OUTAGE_SECONDS = 300
 
 # Job states that end a middleware job.
 FINISHED_JOB_STATES = {"SUCCESS"}
@@ -107,6 +127,62 @@ class Aborted(Exception):
     """Stops the cycle early; carries the reason."""
 
 
+class Journal:
+    """The run in progress, as a small JSON file: what it does, when it
+    started, whether the box was already on, how often it was resumed.
+
+    Written when a run starts and removed when it ends. If the file is there
+    when the scheduler starts, the last run was cut off (the primary or the
+    container restarted) and is resumed: see BackupCycle.run(resume=...).
+    """
+
+    def __init__(self, path: Path = JOURNAL_FILE):
+        self.path = path
+
+    def read(self) -> dict | None:
+        try:
+            data = json.loads(self.path.read_text())
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def write(self, **fields) -> None:
+        data = dict(self.read() or {}, **fields)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data))
+            tmp.replace(self.path)
+        except OSError as exc:
+            log.warning("Could not write %s: %s", self.path, exc)
+
+    def clear(self) -> None:
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("Could not remove %s: %s", self.path, exc)
+
+
+# Marks a scrub that was already running (or done) when this run looked.
+RESUMED = object()
+
+
+def epoch(value) -> float:
+    """A TrueNAS time ({"$date": ms}, epoch seconds or ISO text) in epoch
+    seconds; 0 when missing or unreadable."""
+
+    if isinstance(value, dict):
+        value = (value.get("$date") or 0) / 1000
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
 def job_done(job: dict, what: str) -> bool:
     """True once a middleware job succeeded; raises JobFailed if it failed."""
 
@@ -125,11 +201,13 @@ class BackupCycle:
     power, api, notifier and box are a power.Power, a truenas_api.TrueNAS
     (the primary), a notify.Notifier and a truenas_api.TrueNAS for the
     backup box (None when its API isn't configured: no scrub, no health).
-    sleep and clock are injectable so the tests can run a 12-hour
+    journal (a Journal, or None) lets an interrupted run be resumed. sleep
+    and clock are injectable so the tests can run a 12-hour
     replication in milliseconds.
     """
 
     def __init__(self, s: settings_module.Settings, power, api, notifier, box=None,
+                 journal: Journal | None = None,
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic):
         self.s = s
@@ -137,6 +215,7 @@ class BackupCycle:
         self.api = api
         self.notifier = notifier
         self.box = box
+        self.journal = journal
         self.sleep = sleep
         self.clock = clock
         self.started = 0.0
@@ -164,12 +243,14 @@ class BackupCycle:
         """Polls done() every POLL_SECONDS until it is True.
 
         done() raises JobFailed when the job failed, or ApiError when the API
-        can't be reached; a few of those in a row are tolerated. Raises
-        JobFailed(still_running=True) on timeout or a lasting API outage.
+        can't be reached. An outage shorter than BOOT_TIMEOUT (at least 5
+        minutes) is waited out, so a TrueNAS that reboots mid-scrub is fine.
+        Raises JobFailed(still_running=True) on timeout or a lasting outage.
         """
 
         deadline = self.clock() + timeout
-        errors = 0
+        max_outage = max(self.s.boot_timeout, MIN_OUTAGE_SECONDS)
+        last_ok = self.clock()
 
         while True:
 
@@ -178,16 +259,16 @@ class BackupCycle:
             try:
                 if done():
                     return
-                errors = 0
+                last_ok = self.clock()
             except ApiError as exc:
-                errors += 1
-                log.warning("Checking %s failed (%d in a row): %s", what, errors, exc)
-                if errors >= MAX_POLL_ERRORS:
+                down = int(self.clock() - last_ok)
+                log.warning("Checking %s failed (no answer for %ds): %s", what, down, exc)
+                if down >= max_outage:
                     raise JobFailed(f"{what}: lost contact with the TrueNAS API ({exc})",
                                     retry=False, still_running=True) from None
 
             if self.clock() >= deadline:
-                raise JobFailed(f"{what} was still running after {timeout // 3600}h",
+                raise JobFailed(f"{what} still running after {timeout // 3600}h",
                                 retry=False, still_running=True)
 
     # ---- power on -----------------------------------------------------------
@@ -290,72 +371,91 @@ class BackupCycle:
 
     # ---- scrub --------------------------------------------------------------
 
-    def scrub_pool(self, name: str) -> str:
-        """Scrub one pool to the end; returns the result for the report.
+    def scrub(self, since: float | None = None) -> tuple[list[str], list[str]]:
+        """Scrubs every pool at the same time; returns (results, failures).
 
-        Raises JobFailed when the scrub could not run or found errors. A
-        scrub cut short by an earlier shutdown resumes at boot; then that
-        scrub is followed instead of starting a new one.
+        Each pool is followed through its own scan state (pool.query), not
+        the middleware job, so a scrub survives the backup box rebooting: ZFS
+        carries on with it at boot. A scrub already running (resumed at boot)
+        is followed, never restarted. since (epoch seconds, set when an
+        interrupted run is resumed): a scrub that finished after it is taken
+        as this run's result instead of starting a 20 TB scrub over again.
         """
-
-        pool = self.find_pool(name)
-        scan = pool.get("scan") or {}
-
-        if scan.get("function") == "SCRUB" and scan.get("state") == "SCANNING":
-            log.info("A scrub of %s is already running (resumed at boot); following it.", name)
-            done = lambda: (self.find_pool(name).get("scan") or {}).get("state") != "SCANNING"  # noqa: E731
-        else:
-            log.info("Starting a scrub of %s.", name)
-            try:
-                job_id = self.box.start_scrub(name)
-            except ApiError as exc:
-                raise JobFailed(f"Scrub of {name} could not be started: {exc}") from None
-            done = lambda: job_done(self.box.job(job_id) or {}, f"Scrub of {name}")  # noqa: E731
-
-        started = self.clock()
-        self.follow(f"Scrub of {name}", done, self.s.scrub_timeout)
-        took = int(self.clock() - started)
-
-        scan = self.find_pool(name).get("scan") or {}
-
-        if scan.get("state") != "FINISHED":
-            raise JobFailed(f"Scrub of {name} ended {scan.get('state') or 'without a result'}")
-
-        errors = int(scan.get("errors") or 0)
-
-        if errors:
-            raise JobFailed(f"Scrub of {name} found {errors} errors")
-
-        log.info("Scrub of %s finished with no errors.", name)
-        return f"Scrub of {name}: no errors ({took // 3600}h {(took % 3600) // 60:02d}m)"
-
-    def find_pool(self, name: str) -> dict:
-        for pool in self.box.pools():
-            if pool.get("name") == name:
-                return pool
-        raise JobFailed(f"Scrub of {name}: no pool named {name} on the backup box")
-
-    def scrub(self) -> tuple[list[str], list[str]]:
-        """Scrubs every pool, one after another; returns (results, failures)."""
 
         results: list[str] = []
         failures: list[str] = []
 
         try:
-            names = self.s.backup_pools or [p["name"] for p in self.box.pools()]
+            pools = {p["name"]: p for p in self.box.pools()}
         except ApiError as exc:
             return results, [f"Scrub: cannot list the backup box's pools: {exc}"]
 
-        for name in names:
+        # pool -> (scan start_time seen before we started it, job id); a
+        # resumed scrub has no job and counts as started already.
+        watching: dict[str, tuple[object, int | None]] = {}
+
+        for name in self.s.backup_pools or list(pools):
+
+            scan = (pools.get(name) or {}).get("scan") or {}
+
+            if name not in pools:
+                failures.append(f"Scrub of {name}: no pool named {name} on the backup box")
+            elif scan.get("function") == "SCRUB" and scan.get("state") == "SCANNING":
+                log.info("A scrub of %s is already running; following it.", name)
+                watching[name] = (RESUMED, None)
+            elif since and scan.get("function") == "SCRUB" and epoch(scan.get("end_time")) >= since:
+                log.info("The scrub of %s finished while this run was interrupted.", name)
+                watching[name] = (RESUMED, None)
+            else:
+                log.info("Starting a scrub of %s.", name)
+                try:
+                    watching[name] = (scan.get("start_time"), self.box.start_scrub(name))
+                except ApiError as exc:
+                    failures.append(f"Scrub of {name} could not be started: {exc}")
+
+        left = set(watching)
+        scans: dict[str, dict] = {}
+
+        def all_done() -> bool:
+            now = {p["name"]: p.get("scan") or {} for p in self.box.pools()}
+            for name in sorted(left):
+                before, job_id = watching[name]
+                scan = now.get(name) or {}
+                started = before is RESUMED or scan.get("start_time") != before
+                if started and scan.get("function") == "SCRUB":
+                    if scan.get("state") == "SCANNING" and not scan.get("pause"):
+                        continue
+                    scans[name] = scan
+                    left.discard(name)
+                elif job_id is not None:
+                    # Not started yet: only the job can say it never will.
+                    try:
+                        job_done(self.box.job(job_id) or {}, f"Scrub of {name}")
+                    except JobFailed as exc:
+                        failures.append(exc.reason)
+                        left.discard(name)
+            return not left
+
+        if left:
             try:
-                results.append(self.scrub_pool(name))
-            except ApiError as exc:
-                failures.append(f"Scrub of {name}: {exc}")
+                self.follow("Scrub", all_done, self.s.scrub_timeout)
             except JobFailed as exc:
-                failures.append(exc.reason)
-                if exc.still_running:
-                    self.still_running = True
-                    break
+                # Still scrubbing (or out of reach): the box must stay on.
+                self.still_running = True
+                failures.append(exc.reason.replace("Scrub", f"Scrub of {', '.join(sorted(left))}", 1))
+
+        for name, scan in sorted(scans.items()):
+            errors = int(scan.get("errors") or 0)
+            if scan.get("pause"):
+                failures.append(f"Scrub of {name} is paused")
+            elif scan.get("state") != "FINISHED":
+                failures.append(f"Scrub of {name} ended {scan.get('state') or 'without a result'}")
+            elif errors:
+                failures.append(f"Scrub of {name} found {errors} errors")
+            else:
+                took = int(epoch(scan.get("end_time")) - epoch(scan.get("start_time")))
+                results.append(f"Scrub of {name}: no errors" +
+                               (f" ({took // 3600}h {(took % 3600) // 60:02d}m)" if took > 0 else ""))
 
         return results, failures
 
@@ -426,7 +526,11 @@ class BackupCycle:
 
     # ---- the cycle ----------------------------------------------------------
 
-    def run(self, no_shutdown: bool = False, replicate: bool = True, scrub: bool = False) -> Outcome:
+    def run(self, no_shutdown: bool = False, replicate: bool = True, scrub: bool = False,
+            resume: dict | None = None) -> Outcome:
+        """One cycle. resume: the journal of a run that was cut off; this run
+        then does the same jobs, keeps its "was the box already on", and
+        takes a scrub that finished meanwhile as its result."""
 
         self.started = self.clock()
         self.was_on = False
@@ -434,19 +538,39 @@ class BackupCycle:
 
         what = " and ".join(w for w, on in (("backup", replicate), ("scrub", scrub)) if on)
 
-        log.info("=== %s run started ===", what.capitalize())
-
         failures: list[str] = []   # make the run a failure
         warnings: list[str] = []   # make it a warning
         done: list[str] = []       # what worked
         backed_up = False
         box_up = True
 
+        if resume:
+            no_shutdown = no_shutdown or bool(resume.get("no_shutdown"))
+            when = datetime.fromtimestamp(resume.get("started", 0)).strftime("%a %b %d, %H:%M")
+            log.info("=== Resuming the %s run started %s ===", what, when)
+            done.append(f"Resumed the run started {when}, which was cut off (the primary or the container restarted).")
+            if self.journal:
+                self.journal.write(resumes=int(resume.get("resumes", 0)) + 1)
+        else:
+            log.info("=== %s run started ===", what.capitalize())
+            if self.journal:
+                self.journal.clear()
+                self.journal.write(jobs=what.split(" and "), started=time.time(),
+                                   no_shutdown=no_shutdown, was_on=None, resumes=0)
+
         try:
             self.start_backup_box()
         except Aborted as exc:
             failures.append(str(exc))
             box_up = self.power.host_up()
+
+        # A resumed run finds the box on because the original run powered it
+        # on: what counts is whether it was on before that run (unknown if it
+        # was cut off while booting the box, so: it wasn't).
+        if resume:
+            self.was_on = bool(resume.get("was_on"))
+        elif self.journal:
+            self.journal.write(was_on=self.was_on)
 
         if box_up and not failures:
 
@@ -461,7 +585,7 @@ class BackupCycle:
             if scrub and self.still_running:
                 warnings.append("Scrub skipped: a replication is still running.")
             elif scrub:
-                results, failed = self.scrub()
+                results, failed = self.scrub(since=(resume or {}).get("started"))
                 done.extend(f"{r}." for r in results)
                 failures.extend(failed)
 
@@ -500,6 +624,9 @@ class BackupCycle:
             log.warning(outcome.message)
 
         self.notifier.send(outcome.status, outcome.title, outcome.message, outcome.backed_up)
+
+        if self.journal:
+            self.journal.clear()
         log.info("=== Run finished: %s ===", outcome.status)
         return outcome
 
@@ -519,6 +646,7 @@ def build(s: settings_module.Settings) -> BackupCycle:
         api=TrueNAS(s.truenas_url, s.truenas_api_key, verify_tls=s.truenas_verify_tls),
         notifier=Notifier(s),
         box=box,
+        journal=Journal(),
     )
 
 
@@ -548,7 +676,8 @@ class RunLock:
 
 
 def run_locked(s: settings_module.Settings, no_shutdown: bool = False,
-               replicate: bool = True, scrub: bool = False) -> Outcome | None:
+               replicate: bool = True, scrub: bool = False,
+               resume: dict | None = None) -> Outcome | None:
     """Runs one cycle unless another is running (then returns None)."""
 
     lock = RunLock()
@@ -558,7 +687,7 @@ def run_locked(s: settings_module.Settings, no_shutdown: bool = False,
         return None
 
     try:
-        return build(s).run(no_shutdown=no_shutdown, replicate=replicate, scrub=scrub)
+        return build(s).run(no_shutdown=no_shutdown, replicate=replicate, scrub=scrub, resume=resume)
     finally:
         lock.release()
 

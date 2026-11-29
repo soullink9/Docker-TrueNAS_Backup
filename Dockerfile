@@ -25,6 +25,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY VERSION .
 COPY app/ ./
 
+# The run in progress (backup.py's journal); compose mounts a volume here.
+RUN mkdir -p /var/lib/truenas-backup
+
 # `docker exec truenas-backup backup` runs one cycle by hand.
 RUN printf '#!/bin/sh\nexec python /opt/truenas-backup/backup.py "$@"\n' > /usr/local/bin/backup \
     && chmod 0755 /usr/local/bin/backup

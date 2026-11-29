@@ -38,7 +38,7 @@ class Settings:
 
     # Scrubs of the backup box's pools, on their own schedule ("" = never)
     scrub_schedule: str = ""
-    scrub_timeout: int = 86400
+    scrub_timeout: int = 172800
 
     # Health report on the backup box: which pools ([] = all of them), and
     # the used-space percentage that raises a warning (0 = never)
@@ -211,7 +211,7 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         schedule=_str(env, "BACKUP_SCHEDULE", DEFAULT_SCHEDULE),
         run_on_start=_bool(env, "RUN_ON_START", False, problems),
         scrub_schedule=_str(env, "SCRUB_SCHEDULE"),
-        scrub_timeout=_int(env, "SCRUB_TIMEOUT", 86400, problems, minimum=600),
+        scrub_timeout=_int(env, "SCRUB_TIMEOUT", 172800, problems, minimum=600),
         backup_pools=parse_list(env.get("BACKUP_POOLS", "")),
         space_warn_percent=_int(env, "SPACE_WARN_PERCENT", 80, problems),
         backup_host=_str(env, "BACKUP_HOST"),

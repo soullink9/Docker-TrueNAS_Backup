@@ -1,6 +1,8 @@
 """Tests for backup.py: the whole cycle against fake power, API and Home Assistant."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import support  # noqa: F401  (sets up the import path)
 
@@ -107,12 +109,15 @@ class FakeNotifier:
         return True
 
 
-def pool(name="tank", used=50, scan_state="FINISHED", scan_errors=0, scanning=False, healthy=True):
+def pool(name="tank", used=50, healthy=True, scanning=False):
     return {
         "name": name, "status": "ONLINE" if healthy else "DEGRADED", "healthy": healthy,
         "status_detail": None if healthy else "One or more devices are faulted.",
         "size": 100 * 2**40, "allocated": used * 2**40, "free": (100 - used) * 2**40,
-        "scan": {"function": "SCRUB", "state": "SCANNING" if scanning else scan_state, "errors": scan_errors},
+        # The last scrub, long ago (or one running now).
+        "scan": {"function": "SCRUB", "state": "SCANNING" if scanning else "FINISHED", "errors": 0,
+                 "start_time": {"$date": 1_000}, "end_time": None if scanning else {"$date": 2_000},
+                 "pause": None},
         "topology": {"data": [{"type": "MIRROR", "children": [
             {"type": "DISK", "stats": {"read_errors": 0, "write_errors": 0, "checksum_errors": 0}},
         ]}]},
@@ -120,18 +125,30 @@ def pool(name="tank", used=50, scan_state="FINISHED", scan_errors=0, scanning=Fa
 
 
 class FakeBox:
-    """The backup box's own API. scrub_states: one job state per poll."""
+    """The backup box's own API. A scrub runs for `polls` looks at the pools,
+    then finishes with errors[pool] errors. scrub_job: the job's state."""
 
-    def __init__(self, pools=None, alerts=(), scrub_states=("RUNNING", "SUCCESS"), down=False):
+    def __init__(self, pools=None, alerts=(), polls=2, errors=None, scrub_job="RUNNING", down=False):
         self._pools = pools if pools is not None else [pool()]
         self._alerts = list(alerts)
-        self.scrub_states = list(scrub_states)
+        self.polls = polls
+        self.errors = errors or {}
+        self.scrub_job = scrub_job
         self.down = down
         self.scrubbed = []
+        self.running = {}          # pool -> looks left before it finishes
+        self.max_parallel = 0
 
     def pools(self):
         if self.down:
             raise ApiError("cannot connect")
+        for p in self._pools:
+            name, scan = p["name"], p["scan"]
+            if scan["state"] == "SCANNING" and name in self.running:
+                self.running[name] -= 1
+                if self.running[name] <= 0:
+                    del self.running[name]
+                    scan.update(state="FINISHED", errors=self.errors.get(name, 0), end_time={"$date": 9_000_000})
         return self._pools
 
     def alerts(self):
@@ -139,24 +156,24 @@ class FakeBox:
 
     def start_scrub(self, name):
         self.scrubbed.append(name)
+        if self.scrub_job != "FAILED":
+            p = next(p for p in self._pools if p["name"] == name)
+            p["scan"].update(state="SCANNING", start_time={"$date": 5_000_000}, end_time=None)
+            self.running[name] = self.polls
+            self.max_parallel = max(self.max_parallel, len(self.running))
         return 500 + len(self.scrubbed)
 
     def job(self, job_id):
-        state = self.scrub_states.pop(0) if self.scrub_states else "RUNNING"
-        if state == "SUCCESS":
-            # The scrub has ended: the pool shows it as finished.
-            for p in self._pools:
-                if p["scan"]["state"] == "SCANNING":
-                    p["scan"]["state"] = "FINISHED"
-        return {"id": job_id, "state": state, "error": "pool is busy" if state == "FAILED" else None}
+        return {"id": job_id, "state": self.scrub_job,
+                "error": "pool is busy" if self.scrub_job == "FAILED" else None}
 
 
-def make(power=None, api=None, box=None, **env):
+def make(power=None, api=None, box=None, journal=None, **env):
     s, problems = settings.load(dict(ENV, **env))
     assert problems == [], problems
     clock = Clock()
     cycle = backup.BackupCycle(
-        s, power or FakePower(), api or FakeApi(), FakeNotifier(), box=box,
+        s, power or FakePower(), api or FakeApi(), FakeNotifier(), box=box, journal=journal,
         sleep=clock.sleep, clock=clock.time,
     )
     return cycle
@@ -288,54 +305,119 @@ class ScrubTest(unittest.TestCase):
         self.assertEqual(outcome.title, "TrueNAS scrub succeeded")
         self.assertIn("Scrub of tank: no errors", outcome.message)
 
-    def test_backup_and_scrub_share_one_power_on(self):
-        box = FakeBox(pools=[pool("tank"), pool("cold")], scrub_states=["SUCCESS", "SUCCESS"])
-        cycle = make(box=box)
-        outcome = cycle.run(scrub=True)
+    def test_all_pools_scrub_at_the_same_time(self):
+        box = FakeBox(pools=[pool("tank"), pool("cold"), pool("media")], polls=3)
+        outcome = make(box=box).run(scrub=True)
         self.assertEqual(outcome.title, "TrueNAS backup and scrub succeeded")
-        self.assertEqual(box.scrubbed, ["tank", "cold"])
-        self.assertEqual(cycle.power.calls, ["on", "shut_down"])
+        self.assertEqual(sorted(box.scrubbed), ["cold", "media", "tank"])
+        self.assertEqual(box.max_parallel, 3)
         self.assertTrue(outcome.backed_up)
 
     def test_backup_pools_limits_the_scrub(self):
-        box = FakeBox(pools=[pool("tank"), pool("cold")], scrub_states=["SUCCESS"])
+        box = FakeBox(pools=[pool("tank"), pool("cold")])
         make(box=box, BACKUP_POOLS="cold").run(replicate=False, scrub=True)
         self.assertEqual(box.scrubbed, ["cold"])
 
-    def test_scrub_errors_are_a_failure(self):
-        box = FakeBox(pools=[pool(scan_errors=3)], scrub_states=["SUCCESS"])
+    def test_scrub_errors_are_a_failure_for_that_pool_only(self):
+        box = FakeBox(pools=[pool("tank"), pool("cold")], errors={"tank": 3})
         outcome = make(box=box).run(scrub=True)
         self.assertEqual(outcome.status, "failure")
         self.assertIn("Scrub of tank found 3 errors", outcome.message)
+        self.assertIn("Scrub of cold: no errors", outcome.message)
         self.assertTrue(outcome.backed_up)                   # the replication itself worked
 
-    def test_failed_scrub_job(self):
-        outcome = make(box=FakeBox(scrub_states=["FAILED"])).run(replicate=False, scrub=True)
+    def test_scrub_that_never_starts(self):
+        outcome = make(box=FakeBox(scrub_job="FAILED")).run(replicate=False, scrub=True)
         self.assertEqual(outcome.status, "failure")
         self.assertIn("pool is busy", outcome.message)
 
-    def test_resumed_scrub_is_followed_not_restarted(self):
+    def test_running_scrub_is_followed_not_restarted(self):
         box = FakeBox(pools=[pool(scanning=True)])
-        box.job = None                                       # no job: it is followed through the pool
-        polls = iter([True, True, False])
-
-        def pools():
-            p = box._pools[0]
-            p["scan"]["state"] = "SCANNING" if next(polls, False) else "FINISHED"
-            return box._pools
-
-        box.pools = pools
+        box.running["tank"] = 2
         outcome = make(box=box).run(replicate=False, scrub=True)
         self.assertEqual(outcome.status, "success")
         self.assertEqual(box.scrubbed, [])
 
+    def test_backup_box_reboot_mid_scrub_is_waited_out(self):
+        box = FakeBox(polls=20)
+        real = box.pools
+        looks = iter([True] * 3 + [False] * 8 + [True] * 100)   # 8 polls (4 min) unreachable
+
+        def pools():
+            if not next(looks):
+                raise ApiError("cannot connect")
+            return real()
+
+        box.pools = pools
+        outcome = make(box=box).run(replicate=False, scrub=True)
+        self.assertEqual(outcome.status, "success")
+
     def test_scrub_timeout_leaves_the_box_on(self):
-        box = FakeBox(scrub_states=[])                       # RUNNING forever
+        box = FakeBox(polls=10_000)
         cycle = make(box=box, SCRUB_TIMEOUT="3600", SHUTDOWN_ON_FAILURE="yes")
         outcome = cycle.run(replicate=False, scrub=True)
         self.assertEqual(outcome.status, "failure")
         self.assertNotIn("shut_down", cycle.power.calls)
-        self.assertIn("still running after 1h", outcome.message)
+        self.assertIn("Scrub of tank still running after 1h", outcome.message)
+
+
+class InterruptionTest(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.journal = backup.Journal(Path(self.dir.name) / "run.json")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_journal_is_kept_during_a_run_and_removed_after(self):
+        seen = []
+        power = FakePower()
+        original = power.power_on
+
+        def power_on():
+            seen.append(self.journal.read())
+            return original()
+
+        power.power_on = power_on
+        make(power=power, box=FakeBox(), journal=self.journal).run(scrub=True)
+        self.assertEqual(seen[0]["jobs"], ["backup", "scrub"])
+        self.assertIsNone(self.journal.read())
+
+    def test_resume_follows_the_running_scrub_and_powers_off(self):
+        # The primary rebooted mid-scrub: the box is still on and scrubbing.
+        box = FakeBox(pools=[pool("tank", scanning=True), pool("cold", scanning=True)])
+        box.running.update(tank=2, cold=4)
+        cut_off = {"jobs": ["scrub"], "started": 4_000, "was_on": False, "resumes": 0}
+        self.journal.write(**cut_off)
+        cycle = make(power=FakePower(on=True), box=box, journal=self.journal)
+        outcome = cycle.run(replicate=False, scrub=True, resume=cut_off)
+        self.assertEqual(outcome.status, "success")
+        self.assertEqual(box.scrubbed, [])                   # not restarted
+        self.assertEqual(cycle.power.calls, ["shut_down"])   # it was off before the run
+        self.assertIn("Resumed the run started", outcome.message)
+        self.assertIsNone(self.journal.read())
+
+    def test_resume_takes_a_scrub_that_finished_meanwhile(self):
+        finished = pool("tank")
+        finished["scan"].update(start_time={"$date": 4_500_000}, end_time={"$date": 8_000_000}, errors=2)
+        box = FakeBox(pools=[finished])
+        cut_off = {"jobs": ["scrub"], "started": 4_000, "was_on": False}
+        outcome = make(power=FakePower(on=True), box=box).run(replicate=False, scrub=True, resume=cut_off)
+        self.assertEqual(box.scrubbed, [])
+        self.assertIn("Scrub of tank found 2 errors", outcome.message)
+
+    def test_resume_starts_a_scrub_that_never_ran(self):
+        box = FakeBox()                                       # last scrub long before the run
+        cut_off = {"jobs": ["scrub"], "started": 4_000, "was_on": None}
+        make(power=FakePower(on=True), box=box).run(replicate=False, scrub=True, resume=cut_off)
+        self.assertEqual(box.scrubbed, ["tank"])
+
+    def test_resume_leaves_a_box_on_that_was_already_on(self):
+        cut_off = {"jobs": ["backup"], "started": 4_000, "was_on": True}
+        cycle = make(power=FakePower(on=True))
+        cycle.run(resume=cut_off)
+        self.assertEqual(cycle.power.calls, [])
 
 
 class HealthReportTest(unittest.TestCase):

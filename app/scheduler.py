@@ -13,7 +13,9 @@ container TZ) and runs one cycle (backup.py) for what is due, forever.
   * Checks the settings at start. If any are missing or wrong, the log lists
     them all and the container stays up but unhealthy, instead of
     restarting in a loop. Fix the settings and recreate the container.
-  * RUN_ON_START=true also runs one cycle right after the container starts.
+  * RUN_ON_START=true also runs a backup right after the container starts.
+  * A run that was cut off (the journal in backup.py is still there) is
+    resumed first, at start-up.
   * A cycle runs in its own thread, so the status file the healthcheck reads
     stays fresh during a replication that takes hours.
   * A manual run (docker exec ... backup) holds the backup.py lock; a
@@ -108,7 +110,7 @@ class Scheduler:
 
     # ---- running a cycle -----------------------------------------------------
 
-    def start_cycle(self, jobs: set[str], reason: str) -> None:
+    def start_cycle(self, jobs: set[str], reason: str, resume: dict | None = None) -> None:
 
         replicate, scrub = "backup" in jobs, "scrub" in jobs
         what = " and ".join(j for j in ("backup", "scrub") if j in jobs)
@@ -116,7 +118,7 @@ class Scheduler:
         def work() -> None:
             started = datetime.now()
             try:
-                outcome = backup.run_locked(self.s, replicate=replicate, scrub=scrub)
+                outcome = backup.run_locked(self.s, replicate=replicate, scrub=scrub, resume=resume)
             except Exception as exc:  # noqa: BLE001  (never let a bug kill the scheduler)
                 log.exception("The %s run crashed.", what)
                 backup.Notifier(self.s).send(
@@ -136,6 +138,33 @@ class Scheduler:
         log.info("Starting the %s %s run.", reason, what)
         self.worker = threading.Thread(target=work, name="backup", daemon=True)
         self.worker.start()
+
+    def resume_interrupted(self, journal: "backup.Journal") -> None:
+        """Resumes the run that was in progress when the container stopped."""
+
+        cut_off = journal.read()
+
+        if not cut_off:
+            return
+
+        jobs = {j for j in cut_off.get("jobs") or [] if j in ("backup", "scrub")}
+
+        if not jobs:
+            journal.clear()
+            return
+
+        if int(cut_off.get("resumes", 0)) >= backup.MAX_RESUMES:
+            journal.clear()
+            log.error("The interrupted run was already resumed %d times; giving up on it.", backup.MAX_RESUMES)
+            backup.Notifier(self.s).send(
+                "failure", "TrueNAS backup interrupted",
+                f"A run was cut off and resumed {backup.MAX_RESUMES} times without finishing, so it was "
+                "dropped. The backup box may still be on. See the container log.",
+            )
+            return
+
+        log.warning("The last run was cut off (restart of the primary or the container); resuming it.")
+        self.start_cycle(jobs, "interrupted", resume=cut_off)
 
     def queue_due(self, now: datetime) -> None:
         """Adds every job whose time has come to pending, and moves its next time on."""
@@ -166,8 +195,10 @@ class Scheduler:
             self.s.display_name, ", ".join(self.s.replication_tasks),
         )
 
+        self.resume_interrupted(backup.Journal())
+
         if self.s.run_on_start:
-            self.start_cycle({"backup"}, "start-up")
+            self.pending.add("backup")
 
         now = datetime.now()
         for job, schedule in self.schedules.items():

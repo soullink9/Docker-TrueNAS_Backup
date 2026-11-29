@@ -45,7 +45,7 @@ A common setup without IPMI is Wake-on-LAN to power on and the backup box's API 
 
 ### Scrubs and disk health
 
-6. **Let the container scrub.** The box is only on while the container needs it, so a scrub task scheduled on the box itself would rarely find it on. Set `SCRUB_SCHEDULE` instead (e.g. `0 1 1 * *`, the 1st of every month at 1:00 AM): the container powers the box on, scrubs each pool one after another, reports what it found and powers it off again. If a backup is due at the same time, both happen in one power-on, backup first. A scrub that comes due while a backup is running waits for it to finish. If the box has its own scrub task under Data Protection, you can turn it off. A scrub cut short by a shutdown carries on at the next boot, and the container follows it instead of starting another.
+6. **Let the container scrub.** The box is only on while the container needs it, so a scrub task scheduled on the box itself would rarely find it on. Set `SCRUB_SCHEDULE` instead (e.g. `0 1 1 * *`, the 1st of every month at 1:00 AM): the container powers the box on, scrubs **all its pools at the same time** (so the run takes about as long as the biggest pool), reports what each found and powers it off again. If a backup is due at the same time, both happen in one power-on, backup first. A scrub that comes due while a backup is running waits for it to finish. If the box has its own scrub task under Data Protection, you can turn it off. A scrub already running when the container looks (for example one ZFS resumed at boot) is followed, never started over. Interruptions are covered below.
 7. **Health in every report.** After each backup or scrub, the report lists each pool's state, used space and free space, any read/write/checksum errors on its disks, and SMART problems. TrueNAS 25.10 reads every disk's SMART data on its own and raises an alert when one looks bad (a failed self-test, uncorrectable errors); the report lists those alerts. A pool that is not healthy, is fuller than `SPACE_WARN_PERCENT` or has disk errors, or any SMART alert, turns the result into a **warning**. A scrub that found errors is a **failure**.
 
 ## 2. Change the replication task on the primary
@@ -79,10 +79,15 @@ services:
     restart: unless-stopped
     network_mode: host
     env_file: .env
+    volumes:
+      - state:/var/lib/truenas-backup   # the run in progress, to resume after a restart
     environment:
       TZ: America/New_York
       BACKUP_SCHEDULE: "0 1 * * mon"
       SCRUB_SCHEDULE: "0 1 1 * *"     # optional; needs the backup box's API
+
+volumes:
+  state:
 ```
 
 - **One `.env` file**: copy [`.env.example`](../.env.example) to `.env` next to the compose file, fill it in, and make it readable by root only (`chmod 600`): it holds the API keys and the IPMI password. Compose reads it for the image name, and `env_file` passes it to the container as its settings.
@@ -115,7 +120,7 @@ services:
 | `REPLICATION_RETRIES` | `1` | Retries for a failed task. |
 | `RETRY_WAIT` | `300` | Seconds between tries. |
 | `REPLICATION_TIMEOUT` | `43200` | Seconds (12 h) before a task still running counts as failed. It is never stopped, and the box is never powered off under it. |
-| `SCRUB_TIMEOUT` | `86400` | Seconds (24 h) before a scrub still running counts as failed. As with replication, the box is left on under it. |
+| `SCRUB_TIMEOUT` | `172800` | Seconds (48 h) before a scrub still running counts as failed. All pools scrub at once, so it is about the biggest pool. As with replication, the box is left on under it. |
 | `BACKUP_POOLS` | empty (all) | Pools on the backup box to scrub and report on, comma-separated. Empty means every pool. |
 | `SPACE_WARN_PERCENT` | `80` | Warn when a backup-box pool is at least this full. `0` turns it off. |
 | `BOOT_TIMEOUT` | `900` | Seconds to wait for the box to answer after power-on. |
@@ -146,6 +151,21 @@ Then check that the replication task in Data Protection shows FINISHED with toda
 
 Only one run happens at a time: a manual run while a scheduled one is going (or the other way round) is skipped.
 
+## Interruptions
+
+A scrub of a 20 TB pool runs for many hours, so a restart in the middle is likely sooner or later. Each case is handled:
+
+| What happens mid-run | What the container does |
+|----------------------|-------------------------|
+| **The primary reboots** (or the container restarts, or is updated) | The run is written down in a journal on the `state` volume. At start-up the container finds it and resumes the run: replication runs again (it only sends what is missing), a scrub still going on the backup box is followed, a scrub that finished meanwhile is reported, and the box is powered off as the original run would have (left on if it was already on before). The report starts with "Resumed the run started ...". The scrub itself never stopped: it runs on the backup box. |
+| **The backup box reboots** | ZFS carries the scrub on at boot. The container waits up to `BOOT_TIMEOUT` (at least 5 minutes) for the box's API to answer again, then keeps following the scrub. |
+| **The backup box loses power** | The API stays silent past `BOOT_TIMEOUT`: the run fails with "lost contact", the box is left as it is, and you get an alert. The scrub resumes when the box is next powered on, and the next scheduled scrub follows it. |
+| **The primary is off when a run is due** | That run is missed (it is not made up later). The missed-backup alert in Home Assistant catches a missed backup; the next scrub runs on its next date. |
+
+If a resumed run is cut off again three times in a row, it is dropped and you get a "TrueNAS backup interrupted" alert, so a fault can't loop forever.
+
+Keep the `state` volume from [`compose.example.yaml`](../compose.example.yaml). Without it, the journal still survives a reboot of the primary, but not an update that recreates the container.
+
 ## Health and status
 
 The container is **healthy** when the scheduler is running and the settings are valid. A failed backup does not make it unhealthy: that is what the Home Assistant alert is for. The next backup and scrub times and the last result:
@@ -166,7 +186,7 @@ docker exec truenas-backup python /opt/truenas-backup/healthcheck.py --status
 | No replication task named ... | Stopped | The name must match exactly |
 | Box still on | Replication worked, but the box didn't shut down | The log says which methods were tried. Check `BACKUP_TRUENAS_API_KEY` (and that it was never sent over `ws://`), or whether TrueNAS ignores the power button. Shut it down from its UI |
 | Scrub of ... found N errors | Left the box on (unless `SHUTDOWN_ON_FAILURE`) | `zpool status -v <pool>` on the backup box: which disk and which files. Then the disk's SMART data and cabling |
-| Scrub of ... still running after 24h | Left the box on and the scrub running | Usually a large pool. Power the box off once it finishes, or raise `SCRUB_TIMEOUT` |
+| Scrub of ... still running after 48h | Left the box on and the scrub running | Usually a large pool. Power the box off once it finishes, or raise `SCRUB_TIMEOUT` |
 | Pool ... is N% full | Backup done; just a warning | Snapshot retention on the backup box, or more disks. ZFS slows down well before 100% |
 | SMART: ... / disk errors / pool DEGRADED | Backup done; just a warning | Storage > Disks on the backup box, and replace the disk it names |
 | Health check failed | Backup done, but the box's API didn't answer | `BACKUP_TRUENAS_API_KEY` and `BACKUP_TRUENAS_URL` |
