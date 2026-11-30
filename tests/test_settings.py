@@ -1,6 +1,8 @@
 """Tests for settings.py (environment variables)."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import support  # noqa: F401  (sets up the import path)
 
@@ -76,6 +78,45 @@ class LoadTest(unittest.TestCase):
         self.assertTrue(s.shutdown_on_failure)
         self.assertTrue(s.run_on_start)
         self.assertFalse(s.ha_verify_tls)
+
+
+class ResolveTest(unittest.TestCase):
+    """_FILE secrets and forgiving quotes (Portainer, Dockge, `environment:`)."""
+
+    def test_quotes_and_whitespace_are_removed_once(self):
+        s, problems = settings.load(dict(GOOD, IPMI_PASSWORD=' "se cret" ', TRUENAS_API_KEY="'1-abc'",
+                                         BACKUP_NAME="\"'quoted'\""))
+        self.assertEqual(problems, [])
+        self.assertEqual(s.ipmi_password, "se cret")
+        self.assertEqual(s.truenas_api_key, "1-abc")
+        self.assertEqual(s.backup_name, "'quoted'")      # only one pair goes
+
+    def test_unmatched_quotes_stay(self):
+        self.assertEqual(settings.clean("'abc"), "'abc")
+        self.assertEqual(settings.clean("\"abc'"), "\"abc'")
+
+    def test_file_variants(self):
+        with tempfile.TemporaryDirectory() as folder:
+            secret = Path(folder) / "key"
+            secret.write_text("'2-from-file'\n")
+            env = {k: v for k, v in GOOD.items() if k != "TRUENAS_API_KEY"}
+            s, problems = settings.load(dict(env, TRUENAS_API_KEY_FILE=str(secret)))
+            self.assertEqual(problems, [])
+            self.assertEqual(s.truenas_api_key, "2-from-file")
+
+            _, problems = settings.load(dict(GOOD, TRUENAS_API_KEY_FILE=str(secret)))
+            self.assertIn("set TRUENAS_API_KEY or TRUENAS_API_KEY_FILE, not both", problems)
+
+            _, problems = settings.load(dict(env, TRUENAS_API_KEY_FILE=str(Path(folder) / "missing")))
+            self.assertTrue(any(p.startswith("TRUENAS_API_KEY_FILE: cannot read") for p in problems))
+
+    def test_container_settings(self):
+        s, problems = settings.load(GOOD)
+        self.assertEqual((s.data_dir, s.log_level), ("/data", "info"))
+        s, problems = settings.load(dict(GOOD, DATA_DIR="/tmp/x", LOG_LEVEL="DEBUG"))
+        self.assertEqual((problems, s.data_dir, s.log_level), ([], "/tmp/x", "debug"))
+        _, problems = settings.load(dict(GOOD, LOG_LEVEL="loud"))
+        self.assertTrue(any("LOG_LEVEL" in p for p in problems))
 
 
 if __name__ == "__main__":

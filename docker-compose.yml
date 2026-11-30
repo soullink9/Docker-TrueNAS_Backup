@@ -1,0 +1,51 @@
+# TrueNAS Backup, run on the PRIMARY TrueNAS.
+# On TrueNAS SCALE: Apps > Discover Apps > Custom App > Install via YAML, or
+# any compose project (Dockge, Portainer, `docker compose up -d`).
+# Step by step: docs/Getting-Started.md. Every setting: docs/Configuration.md.
+
+services:
+  truenas-backup:
+    # From GitHub's registry by default. To pin a release, use its version
+    # instead of latest (e.g. :2026.11.30). To pull from your own Gitea, set
+    # TRUENAS_BACKUP_IMAGE in .env. Update: docker compose pull && docker compose up -d
+    image: ${TRUENAS_BACKUP_IMAGE:-ghcr.io/soullink9/docker-truenas_backup:latest}
+    pull_policy: always
+    # build: .                       # swap the two lines above for this to build from a clone
+    container_name: truenas-backup
+    restart: unless-stopped
+
+    # Host networking, and so no ports: and no networks: Wake-on-LAN
+    # broadcasts must reach the LAN, and the container reaches the primary's
+    # own API at 127.0.0.1. The container serves nothing; it only connects out.
+    network_mode: host
+
+    # The settings and secrets: copy .env.example to .env next to this file.
+    # Through the TrueNAS Apps screen, use an absolute path on a pool dataset
+    # instead, e.g. /mnt/tank/apps/truenas-backup/.env
+    # After editing .env, run `docker compose up -d` (a restart keeps the old values).
+    env_file: .env
+
+    environment:
+      TZ: America/New_York            # both schedules use this time zone
+      BACKUP_SCHEDULE: "0 1 * * mon"  # Mondays at 1:00 AM (cron syntax)
+      # Scrub the backup box's pools on the 1st of the month. Needs its API
+      # (BACKUP_TRUENAS_URL and BACKUP_TRUENAS_API_KEY in .env).
+      # SCRUB_SCHEDULE: "0 1 1 * *"
+
+    # The run in progress (one small file), so a run cut off by a reboot of
+    # the primary (say, mid-scrub) is resumed when the container starts
+    # again. Nothing else is stored. A named volume, so Docker gives it to
+    # the container's user (uid 10001) without a chown.
+    volumes:
+      - data:/data
+
+    # Hardening: nothing in the image can change at run time, /tmp is in
+    # memory, no Linux capabilities (IPMI, Wake-on-LAN and the API need none),
+    # and nothing can gain privileges.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:

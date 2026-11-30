@@ -1,59 +1,74 @@
-# TrueNAS backup: powers the backup TrueNAS on, runs the replication through
-# the primary's API, powers it off again, and alerts Home Assistant on failure.
+# syntax=docker/dockerfile:1
+# TrueNAS Backup: powers a backup TrueNAS on, runs the replication through the
+# primary's API, scrubs and checks its pools, powers it off, and tells Home
+# Assistant how it went. No compilers or build tools are needed: the app is
+# plain Python with one pure-Python package, so there is no separate build stage.
 
 # ---------------------------------------------------------------------------
-# runtime: everything the backup cycle needs
+# 1. runtime: everything the backup cycle needs, and nothing else.
+#    The tag is for people, the digest for builds (tools/check.py checks it).
 # ---------------------------------------------------------------------------
-FROM python:3.15-alpine AS runtime
+FROM python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS runtime
 
-# Set by the build workflow from the VERSION file.
+# Set by the workflows (scripts/build_image.sh); a local build says "dev".
 ARG VERSION=dev
 
-LABEL org.opencontainers.image.title="Docker-TrueNAS_Backup" \
-      org.opencontainers.image.description="Weekly power-on, ZFS replication and shutdown of a backup TrueNAS" \
-      org.opencontainers.image.version="${VERSION}"
+LABEL org.opencontainers.image.title="TrueNAS Backup" \
+      org.opencontainers.image.source="https://github.com/soullink9/Docker-TrueNAS_Backup" \
+      org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.description="TrueNAS Backup: weekly power-on, ZFS replication, scrub and shutdown of a backup TrueNAS" \
+      org.opencontainers.image.licenses="MIT"
 
-# tzdata: BACKUP_SCHEDULE runs in the container's TZ.
+# tzdata: the schedules run in the container's TZ.
 # ipmitool: powers the backup box on and off through its BMC.
 RUN apk add --no-cache tzdata ipmitool
 
 WORKDIR /opt/truenas-backup
 
+# Packages first, so a code change doesn't refetch them. No pip version check:
+# it would ask PyPI for newer pips (telemetry rule, tools/check.py).
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
 
 COPY VERSION .
 COPY app/ ./
 
-# The run in progress (backup.py's journal); compose mounts a volume here.
-RUN mkdir -p /var/lib/truenas-backup
-
-# `docker exec truenas-backup backup` runs one cycle by hand.
-RUN printf '#!/bin/sh\nexec python /opt/truenas-backup/backup.py "$@"\n' > /usr/local/bin/backup \
+# A fixed unprivileged user. /data is the one writable place (the journal of
+# the run in progress); /tmp is a tmpfs in compose. Everything else is
+# read-only at run time, so the image runs with read_only: true.
+RUN adduser -S -D -H -u 10001 -G nogroup -s /sbin/nologin backup \
+    && mkdir -p /data \
+    && chown backup:nogroup /data \
+    && printf '#!/bin/sh\nexec python /opt/truenas-backup/backup.py "$@"\n' > /usr/local/bin/backup \
     && chmod 0755 /usr/local/bin/backup
+VOLUME /data
 
-# Log lines appear as they are written; no .pyc files in the image.
+# Log lines appear as they are written; no .pyc files (the root is read-only).
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# Unhealthy when the scheduler has stopped or the settings are wrong
-# (see healthcheck.py). A failed backup is reported to Home Assistant instead.
-HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
+USER backup
+
+# Unhealthy when the scheduler has stopped or the settings are wrong (see
+# healthcheck.py; it uses the image's own Python, there is no curl). A failed
+# backup is reported to Home Assistant instead.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["python", "/opt/truenas-backup/healthcheck.py"]
 
-CMD ["python", "-u", "/opt/truenas-backup/scheduler.py"]
+# Exec form: the scheduler is PID 1 and gets docker stop's SIGTERM.
+CMD ["python", "/opt/truenas-backup/scheduler.py"]
 
 # ---------------------------------------------------------------------------
-# test: runs the unit tests against the runtime image. The build workflow
-# builds this stage first; a failing test stops the build.
-#   docker build --target test .
+# 2. app-checks: the unit tests, inside the real runtime (same Python, same
+#    packages). Not part of the published image; CI runs
+#      docker build --target app-checks .
 # ---------------------------------------------------------------------------
-FROM runtime AS test
+FROM runtime AS app-checks
 
 COPY tests/ ./tests/
 RUN python -m unittest discover -s tests -v
 
 # ---------------------------------------------------------------------------
-# The published image (the last stage is the default build target).
+# 3. The published image (the last stage is the default build target).
 # ---------------------------------------------------------------------------
 FROM runtime

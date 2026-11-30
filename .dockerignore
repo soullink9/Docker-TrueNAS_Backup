@@ -1,10 +1,20 @@
-# Only what the image needs: app/, tests/ (test stage), VERSION, requirements.txt.
+# Only what the image needs: app/, tests/ (the app-checks stage), VERSION and
+# requirements.txt. Re-check this list when a folder is added.
 .git
 .gitea
-.env
+.github
 docs
 homeassistant
+scripts
+tools
+# The release-script tests need scripts/, which the image leaves out.
+tests/test_release.py
+data
+truenas-backup-data
+.env
+*.env
 *.md
-compose*.yaml
-.env.example
+docker-compose.yml
 **/__pycache__
+**/.pytest_cache
+.venv

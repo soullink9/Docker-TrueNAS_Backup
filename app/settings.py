@@ -1,9 +1,16 @@
 """
 Settings for the TrueNAS backup cycle, read from environment variables.
 
-Every variable is described in docs/setup.md. load() never raises for a bad
-value: it returns the settings plus a list of problems, so the scheduler can
-log them all at once and wait instead of crash-looping.
+Every variable is described in docs/Configuration.md. load() never raises for
+a bad value: it returns the settings plus a list of problems, so the scheduler
+can log them all at once and wait instead of crash-looping.
+
+Two things apply to every variable (see resolve()):
+
+  * NAME_FILE=/run/secrets/x reads NAME from that file, for Docker secrets.
+  * Values are trimmed and lose one pair of matching outer quotes, because
+    Portainer, Dockge and compose's `environment:` list pass quotes on
+    literally (IPMI_PASSWORD="abc" would otherwise arrive as "abc" with quotes).
 """
 
 from __future__ import annotations
@@ -17,6 +24,11 @@ import cronspec
 
 
 DEFAULT_SCHEDULE = "0 1 * * mon"
+
+# The one writable folder: the journal of the run in progress lives here.
+DEFAULT_DATA_DIR = "/data"
+
+LOG_LEVELS = ("debug", "info", "warning", "error")
 
 # Power methods, tried in this order unless POWER_ON_ORDER / POWER_OFF_ORDER
 # say otherwise. Methods that aren't configured are skipped.
@@ -88,6 +100,10 @@ class Settings:
     ha_webhook_url: str = ""
     ha_verify_tls: bool = True
 
+    # The container itself
+    data_dir: str = DEFAULT_DATA_DIR
+    log_level: str = "info"
+
     @property
     def has_ipmi(self) -> bool:
         return bool(self.ipmi_host and self.ipmi_user)
@@ -120,6 +136,49 @@ class Settings:
     @property
     def display_name(self) -> str:
         return self.backup_name or self.backup_host
+
+
+def clean(value: str) -> str:
+    """A value without surrounding whitespace and one pair of matching outer quotes."""
+
+    value = value.strip()
+
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1]
+
+    return value
+
+
+def resolve(env: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The environment with every NAME_FILE read into NAME and every value
+    cleaned, plus problems (an unreadable file, or both NAME and NAME_FILE)."""
+
+    resolved: dict[str, str] = {}
+    problems: list[str] = []
+
+    for name, value in env.items():
+        if not name.endswith("_FILE"):
+            resolved.setdefault(name, clean(value))
+
+    for name, path in env.items():
+
+        if not name.endswith("_FILE") or not path.strip():
+            continue
+
+        target = name[: -len("_FILE")]
+
+        if env.get(target, "").strip():
+            problems.append(f"set {target} or {name}, not both")
+            continue
+
+        try:
+            with open(clean(path), encoding="utf-8") as fh:
+                resolved[target] = clean(fh.read())
+        except OSError as exc:
+            # The path is not secret; the file's content never reaches the log.
+            problems.append(f"{name}: cannot read {clean(path)} ({exc.strerror})")
+
+    return resolved, problems
 
 
 def _bool(env: Mapping[str, str], name: str, default: bool, problems: list[str]) -> bool:
@@ -162,7 +221,7 @@ def _int(env: Mapping[str, str], name: str, default: int, problems: list[str], m
 
 
 def _str(env: Mapping[str, str], name: str, default: str = "") -> str:
-    return (env.get(name) or default).strip()
+    return env.get(name) or default
 
 
 def parse_list(raw: str) -> list[str]:
@@ -204,8 +263,7 @@ def parse_order(env: Mapping[str, str], name: str, allowed: tuple[str, ...], pro
 def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
     """Settings from the environment, and a list of problems ([] = usable)."""
 
-    env = os.environ if env is None else env
-    problems: list[str] = []
+    env, problems = resolve(os.environ if env is None else env)
 
     s = Settings(
         schedule=_str(env, "BACKUP_SCHEDULE", DEFAULT_SCHEDULE),
@@ -219,7 +277,7 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         check_port=_int(env, "CHECK_PORT", 22, problems, minimum=1),
         ipmi_host=_str(env, "IPMI_HOST"),
         ipmi_user=_str(env, "IPMI_USER"),
-        ipmi_password=env.get("IPMI_PASSWORD", ""),
+        ipmi_password=_str(env, "IPMI_PASSWORD"),
         wol_mac=_str(env, "WOL_MAC"),
         wol_broadcast=_str(env, "WOL_BROADCAST", "255.255.255.255"),
         power_on_order=parse_order(env, "POWER_ON_ORDER", POWER_ON_METHODS, problems),
@@ -241,7 +299,13 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         shutdown_if_already_on=_bool(env, "SHUTDOWN_IF_ALREADY_ON", False, problems),
         ha_webhook_url=_str(env, "HA_WEBHOOK_URL"),
         ha_verify_tls=_bool(env, "HA_VERIFY_TLS", True, problems),
+        data_dir=_str(env, "DATA_DIR", DEFAULT_DATA_DIR),
+        log_level=_str(env, "LOG_LEVEL", "info").lower(),
     )
+
+    if s.log_level not in LOG_LEVELS:
+        problems.append(f"LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}, not '{s.log_level}'")
+        s.log_level = "info"
 
     try:
         cronspec.parse(s.schedule)

@@ -1,5 +1,12 @@
-# Secrets never go in the repo.
+# Real settings and secrets never go in the repo (the example does).
 .env
+*.env
+!.env.example
 
+# The compose data folder, if you bind-mount one next to the compose file.
+truenas-backup-data/
+
+# Python caches and local virtual environments.
 __pycache__/
 *.pyc
+.venv/

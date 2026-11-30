@@ -195,7 +195,7 @@ class Scheduler:
             self.s.display_name, ", ".join(self.s.replication_tasks),
         )
 
-        self.resume_interrupted(backup.Journal())
+        self.resume_interrupted(backup.Journal.for_settings(self.s))
 
         if self.s.run_on_start:
             self.pending.add("backup")
@@ -225,8 +225,8 @@ class Scheduler:
 
 def main() -> int:
 
-    backup.setup_logging()
     s, problems = settings_module.load()
+    backup.setup_logging(s.log_level)
     scheduler = Scheduler(s, problems)
 
     def on_signal(signum, _frame):

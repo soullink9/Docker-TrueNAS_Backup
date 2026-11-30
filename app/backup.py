@@ -51,7 +51,6 @@ import argparse
 import fcntl
 import json
 import logging
-import os
 import sys
 import time
 from dataclasses import dataclass
@@ -70,9 +69,9 @@ log = logging.getLogger("backup")
 
 LOCK_FILE = Path("/tmp/truenas-backup/run.lock")
 
-# The run in progress, kept on a volume so it outlives a restart of the
-# container or of the primary (see Journal).
-JOURNAL_FILE = Path("/var/lib/truenas-backup/run.json")
+# The run in progress, kept in DATA_DIR (a volume) so it outlives a restart
+# of the container or of the primary (see Journal).
+JOURNAL_NAME = "run.json"
 
 # An interrupted run is resumed at most this many times, so a run that
 # always crashes the container doesn't loop forever.
@@ -136,8 +135,12 @@ class Journal:
     container restarted) and is resumed: see BackupCycle.run(resume=...).
     """
 
-    def __init__(self, path: Path = JOURNAL_FILE):
+    def __init__(self, path: Path):
         self.path = path
+
+    @classmethod
+    def for_settings(cls, s: settings_module.Settings) -> "Journal":
+        return cls(Path(s.data_dir) / JOURNAL_NAME)
 
     def read(self) -> dict | None:
         try:
@@ -646,7 +649,7 @@ def build(s: settings_module.Settings) -> BackupCycle:
         api=TrueNAS(s.truenas_url, s.truenas_api_key, verify_tls=s.truenas_verify_tls),
         notifier=Notifier(s),
         box=box,
-        journal=Journal(),
+        journal=Journal.for_settings(s),
     )
 
 
@@ -692,9 +695,10 @@ def run_locked(s: settings_module.Settings, no_shutdown: bool = False,
         lock.release()
 
 
-def setup_logging() -> None:
+def setup_logging(level: str = "info") -> None:
+    """Plain lines on stdout, where `docker logs` finds them."""
     logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        level=level.upper(),
         format="%(asctime)s %(levelname)-7s [%(name)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
         stream=sys.stdout,
@@ -710,8 +714,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--test-notify", action="store_true", help="only send a test message to Home Assistant")
     args = parser.parse_args(argv)
 
-    setup_logging()
     s, problems = settings_module.load()
+    setup_logging(s.log_level)
 
     if args.test_notify:
         sent = Notifier(s).send(
