@@ -1,6 +1,6 @@
 # Wake-on-LAN on an ASRock Rack X570D4U-2L2T
 
-How to set up an ASRock Rack **X570D4U-2L2T** backup box running TrueNAS SCALE **25.10** or later so the container can wake it with Wake-on-LAN (`wol`). The general steps are in [Setup](setup.md#wake-on-lan-optional); this page fills in the details for this board.
+How to set up an ASRock Rack **X570D4U-2L2T** backup box running TrueNAS SCALE **25.10** or later so the container can wake it with Wake-on-LAN (`wol`). The general steps are in [Setup](Getting-Started.md#wake-on-lan-optional); this page fills in the details for this board.
 
 Written against the board's [user manual](https://download.asrock.com/Manual/X570D4U-2L2T.pdf) (version 1.0, September 2022); page numbers below are the manual's. Written for BIOS **2.22.1282** and BMC **1.35.00**; the manual predates them, so if a setting is not where this page says, look for the same name nearby.
 
@@ -122,4 +122,4 @@ The container uses whichever methods are configured, in the order you set, and t
 | `wol,ipmi` | Prefer Wake-on-LAN, fall back to IPMI. |
 | `wol` | No IPMI user set up. Pair it with `POWER_OFF_ORDER=api` (shutdown through the backup box's own API). |
 
-IPMI setup is in [Setup](setup.md#ipmi-optional).
+IPMI setup is in [Setup](Getting-Started.md#ipmi-optional).

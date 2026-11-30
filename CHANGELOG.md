@@ -1,6 +1,64 @@
 # Changelog
 
-Every release has a section here, newest first. Add it in the same commit that bumps `VERSION`: the build fails without one, and the section becomes the release notes on Gitea and GitHub.
+Everything in this repository shares one version. Newest first. Versions are release dates, `YYYY.M.D` (US Eastern
+time, no leading zeros), with a fourth number from `.2` for another release on the same day. Each release is a
+heading `## <version>`; changes not released yet collect under `## Unreleased`. Releases before 2026.11.30 used
+`MAJOR.MINOR.PATCH` and keep their old headings.
+
+## Unreleased
+
+The repository now follows the house rules for Docker images: date versions, a hardened image, pinned builds and
+shared, tested CI scripts. What the container does is unchanged.
+
+- **Breaking:** the container now runs as an unprivileged user (uid 10001) and keeps its run journal in `/data`
+  instead of `/var/lib/truenas-backup`. Replace the `volumes:` line with `- data:/data` and the `state:` volume with
+  `data:` as in the new [`docker-compose.yml`](docker-compose.yml) (renamed from `compose.example.yaml`), then
+  `docker compose up -d`. The old `state` volume only ever held the journal of an interrupted run and can be removed
+  (`docker volume rm <project>_state`). A bind-mounted folder needs `chown 10001` first.
+- **Breaking:** versions are now release dates. A compose file pinned to an old `:0.x.y` tag stays there until you
+  change it; `:latest` and `:2026.11.30` carry this release.
+- **Breaking (Gitea runner):** the Gitea workflows read the registry token from the Actions secret `RELEASE_TOKEN`
+  (was `REGISTRY_TOKEN`): a personal access token with package and repository Read and Write. The `DOCKER_HOST`
+  variable is gone; the image jobs use the runner's Docker socket (see CONTRIBUTING.md, "Runner setup").
+
+### Added
+
+- **Secrets from files.** Every setting also works as `<NAME>_FILE`, read from that file (Docker secrets).
+- **Forgiving quotes.** Values are trimmed and lose one pair of matching outer quotes, so a password typed with
+  quotes in Portainer, Dockge or compose's `environment:` list works.
+- `LOG_LEVEL` is checked (`debug`, `info`, `warning`, `error`) and `DATA_DIR` sets the writable folder.
+- New docs: [Getting Started](docs/Getting-Started.md) and [Configuration](docs/Configuration.md) (replacing
+  `setup.md`), [Security and Privacy](docs/Security-and-Privacy.md), [Services](docs/Services.md),
+  [Roadmap](docs/Roadmap.md), [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md), an MIT
+  [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+### Security
+
+- The example compose file runs the container with a read-only root filesystem, `/tmp` in memory, every Linux
+  capability dropped and `no-new-privileges`. The smoke test starts it the same way, with no network at all.
+- The image's `source` label links it to the GitHub repository; nothing secret is baked into it (checked on every
+  build).
+
+### Build
+
+- Base image pinned by digest: `python:3.15.2-alpine3.24`. `websocket-client` pinned to exactly `1.9.2`.
+- pip runs with `--disable-pip-version-check`. The unit tests run in the `app-checks` stage
+  (`docker build --target app-checks .`), not in the published image's build.
+
+### Repository
+
+- Four workflows replace the two `build.yml` files: Gitea `test.yml` and `release.yml` (no actions, bash, the
+  runner's Docker socket, job images pinned by digest) and GitHub `ci.yml` and `release.yml` (actions pinned by commit
+  SHA, plain git on pull requests, job-level permissions). A release is now started by pushing its tag; every push to
+  `main` that passes publishes `:latest` and `:sha-<commit>`, including doc-only pushes (rebuilt from unchanged code).
+- Every image step is one shared script: `build_image.sh`, `check_image.py`, `run_smoke_test.sh` with
+  `smoke_test.py`, `push_image.sh`, `check_runner_docker.sh`, `publish_gitea_release.py` and `release_notes.py`,
+  tested by `tests/test_release.py` against a fake Gitea.
+- Each release publishes `truenas-backup-<version>.tar.gz` for `docker load` without a registry.
+- `tools/check.py` enforces the version rules, pins, the approved dependency list, no telemetry (`GH_TELEMETRY` and
+  `DO_NOT_TRACK` in every workflow), workflow rules, the compose hardening and the docs layout;
+  `tools/git-hooks/commit-msg` checks commit messages.
+- `CLAUDE.md` carries the rules for AI assistants; docs pages are named `Title-Case.md`.
 
 ## [0.5.0] - 2026-11-29
 
