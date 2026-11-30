@@ -1,0 +1,5 @@
+#!/bin/sh
+# Checks each commit message the way CI does (tools/check.py --commit-msg):
+# a Conventional Commits header and no AI attribution trailers.
+# Turn it on once per clone:  git config core.hooksPath tools/git-hooks
+exec python3 "$(git rev-parse --show-toplevel)/tools/check.py" --commit-msg "$1"

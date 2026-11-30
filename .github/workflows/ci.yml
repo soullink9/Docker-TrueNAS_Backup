@@ -1,0 +1,93 @@
+# GitHub (the push mirror of Gitea): the same checks as .gitea/workflows/test.yml;
+# on main, publishes :latest and :sha-<commit> to ghcr.io. Releases are
+# release.yml's job. Gitea never runs this file: it ignores .github/workflows
+# when .gitea/workflows exists.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # No telemetry from any tool a job runs (gh's opt-out, and DO_NOT_TRACK for the rest). Checked by tools/check.py.
+  GH_TELEMETRY: "false"
+  DO_NOT_TRACK: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    container:
+      image: python:3.15.2-trixie@sha256:b856c51ddffa0dfb3a25c7351abd0218857495922cf37352959b17ee03c0c938
+    steps:
+      - name: Fetch the code
+        # Plain git: actions/checkout sends a report on pull requests that
+        # can't be switched off. The token stays in the environment.
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git fetch -q --depth 1 origin "$GITHUB_SHA" || git fetch -q --depth 1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+
+      - name: Offline checks
+        run: python3 tools/check.py
+
+  image:
+    needs: checks
+    runs-on: ubuntu-latest
+    # Only this job may publish.
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: truenas-backup:ci-${{ github.run_id }}
+      SMOKE: truenas-backup-smoke-${{ github.run_id }}
+    steps:
+      - name: Fetch the code
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git fetch -q --depth 1 origin "$GITHUB_SHA" || git fetch -q --depth 1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+
+      - name: Unit tests in the image's Python
+        run: docker build --target app-checks .
+
+      - name: Build the image
+        run: scripts/build_image.sh "$IMAGE"
+
+      - name: Check the image
+        run: python3 scripts/check_image.py "$IMAGE" "$(python3 scripts/release_notes.py --version)"
+
+      - name: Smoke test
+        run: scripts/run_smoke_test.sh "$IMAGE" "$SMOKE"
+
+      - name: Publish :latest and :sha-<commit>
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/push_image.sh github "$IMAGE" latest "sha-${GITHUB_SHA:0:7}"
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f "$SMOKE" >/dev/null 2>&1 || true
+          docker rmi "$IMAGE" >/dev/null 2>&1 || true

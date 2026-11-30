@@ -1,0 +1,116 @@
+# Gitea: publishes a release when a version tag is pushed (or from Run
+# workflow with a version): the Gitea release with its notes and image file,
+# then :<version> and :latest in this Gitea's registry. The push mirror
+# carries the tag to GitHub, whose release.yml does the same there.
+#
+# Order: checks -> build -> image check -> smoke test -> save and check the
+# file -> publish the release -> push the image. The release comes first so
+# it and its file are out even if the push fails; re-running the workflow
+# for the same version updates the release and pushes again.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*", "V*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 2026.11.30 (the code and CHANGELOG.md must say the same)"
+        required: true
+
+env:
+  # No telemetry from any tool a job runs (gh's opt-out, and DO_NOT_TRACK for the rest). Checked by tools/check.py.
+  GH_TELEMETRY: "false"
+  DO_NOT_TRACK: "1"
+  # Release notes link to the public copy on GitHub, never to Gitea.
+  PUBLIC_REPOSITORY: soullink9/Docker-TrueNAS_Backup
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container:
+      image: docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+    env:
+      IMAGE: truenas-backup:release-${{ gitea.run_id }}
+      SMOKE: truenas-backup-smoke-${{ gitea.run_id }}
+    steps:
+      - name: Install what the scripts need
+        shell: sh
+        run: apk add --no-cache bash coreutils git python3
+
+      - name: Fetch the code
+        env:
+          TOKEN: ${{ gitea.token }}
+          SERVER: ${{ vars.GITEA_INTERNAL_URL || gitea.server_url }}
+        run: |
+          git init -q .
+          git remote add origin "${SERVER%/}/${GITHUB_REPOSITORY}.git"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git fetch -q --depth 1 origin "$GITHUB_SHA" || git fetch -q --depth 1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+
+      - name: Version = tag = code = changelog
+        id: version
+        env:
+          INPUT: ${{ gitea.event.inputs.version }}
+        run: |
+          # Run workflow: v + the typed version, with any typed v removed.
+          if [ -n "$INPUT" ]; then tag="v${INPUT#[vV]}"; else tag="$GITHUB_REF_NAME"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          python3 scripts/release_notes.py "$tag" "$PUBLIC_REPOSITORY" notes.md >> "$GITHUB_OUTPUT"
+
+      - name: Offline checks
+        run: python3 tools/check.py
+
+      - name: Is there a Docker?
+        run: scripts/check_runner_docker.sh
+
+      - name: Unit tests in the image's Python
+        run: docker build --target app-checks .
+
+      - name: Build the image
+        run: scripts/build_image.sh "$IMAGE" "${{ steps.version.outputs.version }}"
+
+      - name: Check the image
+        run: python3 scripts/check_image.py "$IMAGE" "${{ steps.version.outputs.version }}"
+
+      - name: Smoke test
+        run: scripts/run_smoke_test.sh "$IMAGE" "$SMOKE"
+
+      - name: Save and check the release file
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker tag "$IMAGE" "truenas-backup:$VERSION"
+          docker save "truenas-backup:$VERSION" | gzip -9 > "truenas-backup-$VERSION.tar.gz"
+          docker rmi "truenas-backup:$VERSION" >/dev/null
+          python3 scripts/check_image.py --file "truenas-backup-$VERSION.tar.gz" "$VERSION"
+
+      - name: Publish the Gitea release
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GITEA_INTERNAL_URL: ${{ vars.GITEA_INTERNAL_URL }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: >
+          python3 scripts/publish_gitea_release.py "${{ steps.version.outputs.tag }}" "$GITHUB_SHA"
+          "${{ steps.version.outputs.title }}" notes.md "truenas-backup-$VERSION.tar.gz"
+
+      - name: Publish :<version> and :latest
+        env:
+          REGISTRY_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REGISTRY_HOST: ${{ vars.REGISTRY_HOST }}
+        run: scripts/push_image.sh gitea "$IMAGE" "${{ steps.version.outputs.version }}" latest
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f "$SMOKE" >/dev/null 2>&1 || true
+          docker rmi "$IMAGE" >/dev/null 2>&1 || true

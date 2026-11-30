@@ -1,0 +1,110 @@
+# Gitea: checks every push and pull request; on main, publishes :latest and
+# :sha-<commit> to this Gitea's registry. Releases are release.yml's job.
+#
+#   checks  offline checks (tools/check.py, which also tests the release scripts)
+#   image   unit tests in the image's toolchain, image build, image check,
+#           smoke test; on main, push to the registry
+#
+# No `uses:` anywhere: Gitea would fetch actions from GitHub, so a GitHub
+# outage would stop every run. Every image step is one script, shared with
+# the GitHub workflows. Runner setup (socket, RELEASE_TOKEN, insecure
+# registry, GITEA_INTERNAL_URL): CONTRIBUTING.md, "Runner setup".
+
+name: Test
+
+on:
+  push:
+  pull_request:
+
+env:
+  # No telemetry from any tool a job runs (gh's opt-out, and DO_NOT_TRACK for the rest). Checked by tools/check.py.
+  GH_TELEMETRY: "false"
+  DO_NOT_TRACK: "1"
+
+# Gitea's runner uses sh in job containers otherwise; the steps need bash.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    # The Python the image runs, pinned by digest (tools/check.py compares them).
+    container:
+      image: python:3.15.2-trixie@sha256:b856c51ddffa0dfb3a25c7351abd0218857495922cf37352959b17ee03c0c938
+    steps:
+      - name: Fetch the code
+        # Plain git, not actions/checkout. The token goes in an http.extraHeader
+        # set through the environment: never on the command line or in .git/config.
+        env:
+          TOKEN: ${{ gitea.token }}
+          SERVER: ${{ vars.GITEA_INTERNAL_URL || gitea.server_url }}
+        run: |
+          git init -q .
+          git remote add origin "${SERVER%/}/${GITHUB_REPOSITORY}.git"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git fetch -q --depth 1 origin "$GITHUB_SHA" || git fetch -q --depth 1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+
+      - name: Offline checks
+        run: python3 tools/check.py
+
+  image:
+    needs: checks
+    runs-on: ubuntu-latest
+    # The runner's docker:dind, through its socket (the runner must allow the
+    # mount: valid_volumes). Only this job gets it: it controls every job.
+    container:
+      image: docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+    env:
+      # Unique per run: jobs on one runner share one Docker.
+      IMAGE: truenas-backup:ci-${{ gitea.run_id }}
+      SMOKE: truenas-backup-smoke-${{ gitea.run_id }}
+    steps:
+      - name: Install what the scripts need
+        # docker:cli has no bash, git or Python yet, hence plain sh here.
+        shell: sh
+        run: apk add --no-cache bash coreutils git python3
+
+      - name: Fetch the code
+        env:
+          TOKEN: ${{ gitea.token }}
+          SERVER: ${{ vars.GITEA_INTERNAL_URL || gitea.server_url }}
+        run: |
+          git init -q .
+          git remote add origin "${SERVER%/}/${GITHUB_REPOSITORY}.git"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
+          export GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git fetch -q --depth 1 origin "$GITHUB_SHA" || git fetch -q --depth 1 origin "$GITHUB_REF"
+          git checkout -q FETCH_HEAD
+
+      - name: Is there a Docker?
+        run: scripts/check_runner_docker.sh
+
+      - name: Unit tests in the image's Python
+        run: docker build --target app-checks .
+
+      - name: Build the image
+        run: scripts/build_image.sh "$IMAGE"
+
+      - name: Check the image
+        run: python3 scripts/check_image.py "$IMAGE" "$(python3 scripts/release_notes.py --version)"
+
+      - name: Smoke test
+        run: scripts/run_smoke_test.sh "$IMAGE" "$SMOKE"
+
+      - name: Publish :latest and :sha-<commit>
+        if: gitea.event_name == 'push' && gitea.ref == 'refs/heads/main'
+        env:
+          REGISTRY_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REGISTRY_HOST: ${{ vars.REGISTRY_HOST }}
+        run: scripts/push_image.sh gitea "$IMAGE" latest "sha-${GITHUB_SHA:0:7}"
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f "$SMOKE" >/dev/null 2>&1 || true
+          docker rmi "$IMAGE" >/dev/null 2>&1 || true

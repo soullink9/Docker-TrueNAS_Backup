@@ -1,0 +1,104 @@
+# GitHub: publishes the release for a version tag that the push mirror
+# carried over from Gitea: the GitHub release with its notes and image file,
+# then :<version> and :latest on ghcr.io. Same order as Gitea's release.yml.
+#
+# Run workflow is for when Gitea is down: push the same tag to Gitea as well
+# afterwards, or the next mirror run deletes it here.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*", "V*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 2026.11.30 (the code and CHANGELOG.md must say the same)"
+        required: true
+
+permissions: {}
+
+env:
+  # No telemetry from any tool a job runs (gh's opt-out, and DO_NOT_TRACK for the rest). Checked by tools/check.py.
+  GH_TELEMETRY: "false"
+  DO_NOT_TRACK: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: truenas-backup:release-${{ github.run_id }}
+      SMOKE: truenas-backup-smoke-${{ github.run_id }}
+    steps:
+      # Never runs on pull requests, so actions/checkout is fine here.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Version = tag = code = changelog
+        id: version
+        env:
+          INPUT: ${{ github.event.inputs.version }}
+        run: |
+          if [ -n "$INPUT" ]; then tag="v${INPUT#[vV]}"; else tag="$GITHUB_REF_NAME"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          python3 scripts/release_notes.py "$tag" "$GITHUB_REPOSITORY" notes.md >> "$GITHUB_OUTPUT"
+
+      - name: Offline checks
+        run: python3 tools/check.py
+
+      - name: Unit tests in the image's Python
+        run: docker build --target app-checks .
+
+      - name: Build the image
+        run: scripts/build_image.sh "$IMAGE" "${{ steps.version.outputs.version }}"
+
+      - name: Check the image
+        run: python3 scripts/check_image.py "$IMAGE" "${{ steps.version.outputs.version }}"
+
+      - name: Smoke test
+        run: scripts/run_smoke_test.sh "$IMAGE" "$SMOKE"
+
+      - name: Save and check the release file
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          docker tag "$IMAGE" "truenas-backup:$VERSION"
+          docker save "truenas-backup:$VERSION" | gzip -9 > "truenas-backup-$VERSION.tar.gz"
+          docker rmi "truenas-backup:$VERSION" >/dev/null
+          python3 scripts/check_image.py --file "truenas-backup-$VERSION.tar.gz" "$VERSION"
+
+      - name: Publish the GitHub release
+        # A release that already exists (made by hand, or a re-run) is updated.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          TITLE: ${{ steps.version.outputs.title }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          file="truenas-backup-$VERSION.tar.gz"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file notes.md
+            gh release upload "$TAG" "$file" --clobber
+          else
+            gh release create "$TAG" "$file" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notes.md
+          fi
+
+      - name: Publish :<version> and :latest
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/push_image.sh github "$IMAGE" "${{ steps.version.outputs.version }}" latest
+
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f "$SMOKE" >/dev/null 2>&1 || true
+          docker rmi "$IMAGE" >/dev/null 2>&1 || true
