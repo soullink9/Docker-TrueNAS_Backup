@@ -5,7 +5,7 @@ time, no leading zeros), with a fourth number from `.2` for another release on t
 heading `## <version>`; changes not released yet collect under `## Unreleased`. Releases before 2026.11.30 used
 `MAJOR.MINOR.PATCH` and keep their old headings.
 
-## Unreleased
+## 2026.11.30
 
 The repository now follows the house rules for Docker images: date versions, a hardened image, pinned builds and
 shared, tested CI scripts. What the container does is unchanged.
