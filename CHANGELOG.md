@@ -5,6 +5,14 @@ time, no leading zeros), with a fourth number from `.2` for another release on t
 heading `## <version>`; changes not released yet collect under `## Unreleased`. Releases before 2026.11.30 used
 `MAJOR.MINOR.PATCH` and keep their old headings.
 
+## Unreleased
+
+### Repository
+
+- The Gitea workflows read the registry token from the Actions secret `REGISTRY_TOKEN` again (2026.11.30 had renamed
+  it to `RELEASE_TOKEN`), so a runner already set up with `REGISTRY_TOKEN` publishes without changes. It is still a
+  personal access token with package and repository Read and Write. `tools/check.py` now checks the name.
+
 ## 2026.11.30
 
 The repository now follows the house rules for Docker images: date versions, a hardened image, pinned builds and

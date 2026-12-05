@@ -7,7 +7,7 @@
 #
 # No `uses:` anywhere: Gitea would fetch actions from GitHub, so a GitHub
 # outage would stop every run. Every image step is one script, shared with
-# the GitHub workflows. Runner setup (socket, RELEASE_TOKEN, insecure
+# the GitHub workflows. Runner setup (socket, REGISTRY_TOKEN, insecure
 # registry, GITEA_INTERNAL_URL): CONTRIBUTING.md, "Runner setup".
 
 name: Test
@@ -99,7 +99,7 @@ jobs:
       - name: Publish :latest and :sha-<commit>
         if: gitea.event_name == 'push' && gitea.ref == 'refs/heads/main'
         env:
-          REGISTRY_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
           REGISTRY_HOST: ${{ vars.REGISTRY_HOST }}
         run: scripts/push_image.sh gitea "$IMAGE" latest "sha-${GITHUB_SHA:0:7}"
 

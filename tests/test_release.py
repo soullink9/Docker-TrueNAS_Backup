@@ -194,7 +194,7 @@ class ShellScripts(unittest.TestCase):
     def test_push_explains_a_missing_token(self):
         result = self.run_script("push_image.sh", "gitea", "img", "latest", REGISTRY_TOKEN="")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("No RELEASE_TOKEN", result.stderr)
+        self.assertIn("No REGISTRY_TOKEN", result.stderr)
 
     def test_push_explains_plain_http(self):
         result = self.run_script("push_image.sh", "gitea", "img", "latest", REGISTRY_TOKEN="t",
@@ -291,7 +291,7 @@ class PublishRelease(unittest.TestCase):
         self.dir.cleanup()
 
     def publish(self, token="good", tag=f"v{VERSION}"):
-        env = dict(os.environ, RELEASE_TOKEN=token, GITHUB_REPOSITORY="soullink9/Docker-TrueNAS_Backup",
+        env = dict(os.environ, REGISTRY_TOKEN=token, GITHUB_REPOSITORY="soullink9/Docker-TrueNAS_Backup",
                    GITHUB_SERVER_URL="http://unreachable.invalid",
                    GITEA_INTERNAL_URL=f"http://127.0.0.1:{self.server.server_port}")
         return subprocess.run([sys.executable, str(SCRIPTS / "publish_gitea_release.py"), tag, "abc1234",
@@ -314,7 +314,7 @@ class PublishRelease(unittest.TestCase):
     def test_refused_token_says_what_to_check(self):
         result = self.publish(token="bad")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("RELEASE_TOKEN", result.stderr)
+        self.assertIn("REGISTRY_TOKEN", result.stderr)
 
     def test_bad_tag_never_reaches_the_api(self):
         result = self.publish(tag="v1.2.3")

@@ -98,7 +98,7 @@ Set once on Gitea:
 | What | Where | Why |
 |------|-------|-----|
 | Docker socket | act_runner `config.yaml`: `container: valid_volumes: [/var/run/docker.sock]` | The image jobs build on the runner's `docker:dind` through its socket. Without it `scripts/check_runner_docker.sh` stops the job with this fix. |
-| `RELEASE_TOKEN` | Actions secret on the repository or on its owner (not another user's account) | A personal access token with **package: Read and Write** and **repository: Read and Write**. Gitea's registry refuses the job's own token. |
+| `REGISTRY_TOKEN` | Actions secret on the repository or on its owner (not another user's account) | A personal access token with **package: Read and Write** and **repository: Read and Write**. Gitea's registry refuses the job's own token. |
 | Insecure registry | dind service: `command: ["--insecure-registry=<gitea host>"]` | Only when Gitea is plain HTTP; Docker only talks HTTPS otherwise ("HTTP response to HTTPS client"). |
 | `GITEA_INTERNAL_URL` | Actions variable, e.g. `http://gitea-server:3000` | Only when the runner can't reach Gitea's public address; used for fetching code and the release API. The registry push always goes to the public address (Gitea sends Docker there for the sign-in token), so dind must reach it. |
 | `REGISTRY_HOST` | Actions variable, optional | The registry host to push to, when it differs from the host of Gitea's own URL. |

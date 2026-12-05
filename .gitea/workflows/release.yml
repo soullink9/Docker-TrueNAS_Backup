@@ -96,7 +96,7 @@ jobs:
 
       - name: Publish the Gitea release
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
           GITEA_INTERNAL_URL: ${{ vars.GITEA_INTERNAL_URL }}
           VERSION: ${{ steps.version.outputs.version }}
         run: >
@@ -105,7 +105,7 @@ jobs:
 
       - name: Publish :<version> and :latest
         env:
-          REGISTRY_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
           REGISTRY_HOST: ${{ vars.REGISTRY_HOST }}
         run: scripts/push_image.sh gitea "$IMAGE" "${{ steps.version.outputs.version }}" latest
 

@@ -7,7 +7,7 @@
 #   gitea   <REGISTRY_HOST or the host of GITHUB_SERVER_URL>/<owner>/<repo>
 #   github  ghcr.io/<owner>/<repo>
 #
-# Needs REGISTRY_TOKEN (Gitea: the RELEASE_TOKEN secret, a personal access
+# Needs REGISTRY_TOKEN (Gitea: the REGISTRY_TOKEN Actions secret, a personal access
 # token; GitHub: the job's GITHUB_TOKEN) and GITHUB_REPOSITORY. The user is
 # REGISTRY_USER, else GITHUB_ACTOR. Prints the fix for the usual failures: a
 # missing token, a refused token, and a plain-HTTP Gitea.
@@ -41,7 +41,7 @@ esac
 
 if [ -z "${REGISTRY_TOKEN:-}" ]; then
   if [ "$forge" = gitea ]; then
-    echo "::error::No RELEASE_TOKEN. Add a Gitea personal access token (package: Read and Write, repository: Read and Write) as the Actions secret RELEASE_TOKEN on this repository or on its owner (not on another user's account). Gitea's registry refuses the job's own token." >&2
+    echo "::error::No REGISTRY_TOKEN. Add a Gitea personal access token (package: Read and Write, repository: Read and Write) as the Actions secret REGISTRY_TOKEN on this repository or on its owner (not on another user's account). Gitea's registry refuses the job's own token." >&2
   else
     echo "::error::No REGISTRY_TOKEN: the workflow must pass secrets.GITHUB_TOKEN with packages: write." >&2
   fi
@@ -58,7 +58,7 @@ if ! login="$(printf '%s' "$REGISTRY_TOKEN" | docker login "$registry" -u "$user
     *"HTTP response to HTTPS client"*)
       echo "::error::$registry speaks plain HTTP. Start the runner's docker:dind with command: [\"--insecure-registry=$registry\"] (CONTRIBUTING.md, 'Runner setup')." >&2 ;;
     *unauthorized*|*denied*|*401*|*403*)
-      echo "::error::$registry refused the token. For Gitea, RELEASE_TOKEN must be a personal access token with package Read and Write; the job's own token is always refused." >&2 ;;
+      echo "::error::$registry refused the token. For Gitea, REGISTRY_TOKEN must be a personal access token with package Read and Write; the job's own token is always refused." >&2 ;;
     *)
       echo "::error::Signing in to $registry failed; see the message above." >&2 ;;
   esac

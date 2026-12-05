@@ -4,7 +4,7 @@ Creates or updates a Gitea release and replaces its files, through Gitea's API.
 
     python3 scripts/publish_gitea_release.py <tag> <commit> <title> <notes.md> <file>...
 
-Environment: RELEASE_TOKEN (a personal access token with repository Read and
+Environment: REGISTRY_TOKEN (a personal access token with repository Read and
 Write), GITHUB_REPOSITORY (owner/repo) and GITEA_INTERNAL_URL, falling back
 to GITHUB_SERVER_URL, for runners that can't reach Gitea's public address.
 
@@ -102,9 +102,9 @@ def main(argv: list[str]) -> int:
         print(f"::error::{exc}", file=sys.stderr)
         return 1
 
-    token = os.environ.get("RELEASE_TOKEN", "")
+    token = os.environ.get("REGISTRY_TOKEN", "")
     if not token:
-        print("::error::No RELEASE_TOKEN: add a Gitea personal access token (repository: Read and Write) "
+        print("::error::No REGISTRY_TOKEN: add a Gitea personal access token (repository: Read and Write) "
               "as an Actions secret on this repository or its owner.", file=sys.stderr)
         return 1
 
@@ -116,7 +116,7 @@ def main(argv: list[str]) -> int:
         for name in files:
             gitea.replace_file(release["id"], Path(name))
     except urllib.error.HTTPError as exc:
-        print(f"::error::Gitea answered HTTP {exc.code} for {exc.url}. 401/403: check RELEASE_TOKEN's "
+        print(f"::error::Gitea answered HTTP {exc.code} for {exc.url}. 401/403: check REGISTRY_TOKEN's "
               "repository permission. 404: check GITEA_INTERNAL_URL.", file=sys.stderr)
         return 1
     except urllib.error.URLError as exc:

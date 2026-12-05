@@ -222,6 +222,21 @@ def check_workflows() -> list[str]:
     return problems
 
 
+# The one Gitea secret the workflows read: Soul's runner already has it under
+# this name (2026-12-05). The scripts read it from the same-named variable.
+GITEA_SECRET = "REGISTRY_TOKEN"
+
+
+def check_gitea_secret() -> list[str]:
+    """Every Gitea workflow passes secrets.REGISTRY_TOKEN and no other secret."""
+    problems = []
+    for path in sorted((ROOT / ".gitea/workflows").glob("*.yml")):
+        names = set(re.findall(r"secrets\.([A-Z0-9_]+)", path.read_text()))
+        if names != {GITEA_SECRET}:
+            problems.append(f"{path.relative_to(ROOT)} reads secrets {sorted(names)}, expected only {GITEA_SECRET}")
+    return problems
+
+
 def check_compose() -> list[str]:
     text = read("docker-compose.yml")
     needed = ["read_only: true", "tmpfs: [/tmp]", "cap_drop: [ALL]", 'no-new-privileges:true', ":/data",
@@ -287,7 +302,7 @@ def check_release_scripts() -> list[str]:
 
 
 CHECKS = [check_version, check_blueprint_version, check_pins, check_approved, check_platform,
-          check_python_version, check_no_telemetry, check_workflows, check_compose, check_docs,
+          check_python_version, check_no_telemetry, check_workflows, check_gitea_secret, check_compose, check_docs,
           check_files, check_head_commit, check_release_scripts]
 
 
