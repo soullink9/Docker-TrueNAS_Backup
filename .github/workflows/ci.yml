@@ -36,6 +36,9 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
+          # In a job container the workspace belongs to the runner's user, and git
+          # refuses it ("dubious ownership") unless it is marked safe.
+          git config --global --add safe.directory "$PWD"
           git init -q .
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader
@@ -61,6 +64,9 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
+          # In a job container the workspace belongs to the runner's user, and git
+          # refuses it ("dubious ownership") unless it is marked safe.
+          git config --global --add safe.directory "$PWD"
           git init -q .
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader

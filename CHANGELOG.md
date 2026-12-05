@@ -5,6 +5,14 @@ time, no leading zeros), with a fourth number from `.2` for another release on t
 heading `## <version>`; changes not released yet collect under `## Unreleased`. Releases before 2026.11.30 used
 `MAJOR.MINOR.PATCH` and keep their old headings.
 
+## Unreleased
+
+### Fixed
+
+- **GitHub CI's checks job failed at "Fetch the code"** with git's "detected dubious ownership": in a job container
+  the workspace belongs to the runner's user. Every plain-git fetch, on GitHub and Gitea, now marks the workspace as
+  a safe directory first, and `tools/check.py` fails a workflow whose fetch doesn't.
+
 ## 2026.12.5
 
 ### Repository

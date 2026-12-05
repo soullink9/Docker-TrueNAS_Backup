@@ -217,6 +217,10 @@ def check_workflows() -> list[str]:
             problems.append(f"{rel}: runs on pull requests, so it fetches with plain git, not actions/checkout")
         if re.search(r"uses:\s*actions/checkout@", text) and "persist-credentials: false" not in text:
             problems.append(f"{rel}: actions/checkout without persist-credentials: false")
+        fetches = text.count("git init -q .")
+        if text.count('git config --global --add safe.directory "$PWD"') != fetches:
+            problems.append(f"{rel}: every plain-git fetch must mark the workspace safe.directory first "
+                            "(job containers run as another user: 'dubious ownership')")
         if ".github/" in str(rel) and not re.search(r"^permissions:", text, re.MULTILINE):
             problems.append(f"{rel}: no top-level permissions")
     return problems
