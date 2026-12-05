@@ -5,7 +5,7 @@ time, no leading zeros), with a fourth number from `.2` for another release on t
 heading `## <version>`; changes not released yet collect under `## Unreleased`. Releases before 2026.11.30 used
 `MAJOR.MINOR.PATCH` and keep their old headings.
 
-## Unreleased
+## 2026.12.5
 
 ### Repository
 
