@@ -8,7 +8,7 @@
 # 1. runtime: everything the backup cycle needs, and nothing else.
 #    The tag is for people, the digest for builds (tools/check.py checks it).
 # ---------------------------------------------------------------------------
-FROM python:3.15.2-alpine3.24@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS runtime
+FROM python:3.15.3-alpine3.25@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732 AS runtime
 
 # Set by the workflows (scripts/build_image.sh); a local build says "dev".
 ARG VERSION=dev

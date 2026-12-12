@@ -5,6 +5,21 @@ time, no leading zeros), with a fourth number from `.2` for another release on t
 heading `## <version>`; changes not released yet collect under `## Unreleased`. Releases before 2026.11.30 used
 `MAJOR.MINOR.PATCH` and keep their old headings.
 
+## 2026.12.12
+
+### Dependencies
+
+Pinned dependencies updated to their latest releases. Nothing else changed.
+
+- Base image `python` 3.15.2-alpine3.24 -> 3.15.3-alpine3.25 (Python 3.15.3 on Alpine 3.25; `ipmitool` and `tzdata`
+  now come from Alpine 3.25).
+- CI check image `python` 3.15.2-trixie -> 3.15.3-trixie.
+- Gitea image jobs `docker` 29.10.1-cli -> 29.10.2-cli.
+- `actions/checkout` v6.1.0 -> v7.0.1 in the GitHub release workflow. v7's one breaking change (no fork pull
+  request checkouts on `pull_request_target` and `workflow_run`) doesn't apply: the workflow runs only on tag pushes
+  and Run workflow.
+- `websocket-client` stays at 1.9.2, already the latest.
+
 ## 2026.12.5.2
 
 ### Fixed

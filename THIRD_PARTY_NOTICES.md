@@ -6,11 +6,11 @@ This project's own code is under the [MIT licence](LICENSE). It is built on the 
 
 | Component | Version | Licence | Source |
 |-----------|---------|---------|--------|
-| Python (official `python` Docker image, Alpine variant) | 3.15.2 | Python Software Foundation License (PSF-2.0) | https://www.python.org/, https://hub.docker.com/_/python |
-| Alpine Linux base system | 3.24 | Various open-source licences (mostly MIT, GPL-2.0, BSD) | https://alpinelinux.org/ |
+| Python (official `python` Docker image, Alpine variant) | 3.15.3 | Python Software Foundation License (PSF-2.0) | https://www.python.org/, https://hub.docker.com/_/python |
+| Alpine Linux base system | 3.25 | Various open-source licences (mostly MIT, GPL-2.0, BSD) | https://alpinelinux.org/ |
 | websocket-client | 1.9.2 | Apache-2.0 | https://github.com/websocket-client/websocket-client |
-| ipmitool (Alpine package) | from Alpine 3.24 | BSD-3-Clause | https://github.com/ipmitool/ipmitool |
-| tzdata (Alpine package) | from Alpine 3.24 | Public domain | https://www.iana.org/time-zones |
+| ipmitool (Alpine package) | from Alpine 3.25 | BSD-3-Clause | https://github.com/ipmitool/ipmitool |
+| tzdata (Alpine package) | from Alpine 3.25 | Public domain | https://www.iana.org/time-zones |
 
 ## Downloaded into the image at build time
 
