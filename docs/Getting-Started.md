@@ -87,7 +87,7 @@ The log starts with the version and the next backup time. If a setting is missin
 With the backup box off:
 
 ```sh
-docker exec truenas-backup backup --test-notify    # a test alert on your phone
+docker exec truenas-backup backup --test-notify    # a test alert (Home Assistant and/or Matrix)
 docker exec truenas-backup backup --no-shutdown    # power on + replicate, box left on
 docker exec truenas-backup backup                  # the full cycle, as the schedule runs it
 docker exec truenas-backup backup --scrub-only     # power on, scrub, power off
@@ -96,7 +96,7 @@ docker exec truenas-backup backup --scrub          # backup, then scrub, in one 
 
 Follow along with `docker logs -f truenas-backup` in a second shell. Then check that the replication task in Data Protection shows FINISHED with today's time, and that the backup box shut down cleanly. Only one run happens at a time: a manual run while a scheduled one is going (or the other way round) is skipped.
 
-Alerts on your phone: [Home Assistant](Home-Assistant.md).
+Alerts on your phone: [Home Assistant](Home-Assistant.md) and/or [Matrix](Matrix.md).
 
 ## Following `:latest` or pinning a version
 

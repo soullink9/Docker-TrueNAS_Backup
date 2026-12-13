@@ -100,6 +100,12 @@ class Settings:
     ha_webhook_url: str = ""
     ha_verify_tls: bool = True
 
+    # Matrix (optional): a bot account posts the result to one room
+    matrix_homeserver_url: str = ""
+    matrix_access_token: str = ""
+    matrix_room_id: str = ""
+    matrix_verify_tls: bool = True
+
     # The container itself
     data_dir: str = DEFAULT_DATA_DIR
     log_level: str = "info"
@@ -132,6 +138,10 @@ class Settings:
     def power_off_methods(self) -> list[str]:
         """The configured shutdown methods, in the order they are tried."""
         return [m for m in self.power_off_order if self.configured(m)]
+
+    @property
+    def has_matrix(self) -> bool:
+        return bool(self.matrix_homeserver_url and self.matrix_access_token and self.matrix_room_id)
 
     @property
     def display_name(self) -> str:
@@ -299,6 +309,10 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         shutdown_if_already_on=_bool(env, "SHUTDOWN_IF_ALREADY_ON", False, problems),
         ha_webhook_url=_str(env, "HA_WEBHOOK_URL"),
         ha_verify_tls=_bool(env, "HA_VERIFY_TLS", True, problems),
+        matrix_homeserver_url=_str(env, "MATRIX_HOMESERVER_URL").rstrip("/"),
+        matrix_access_token=_str(env, "MATRIX_ACCESS_TOKEN"),
+        matrix_room_id=_str(env, "MATRIX_ROOM_ID"),
+        matrix_verify_tls=_bool(env, "MATRIX_VERIFY_TLS", True, problems),
         data_dir=_str(env, "DATA_DIR", DEFAULT_DATA_DIR),
         log_level=_str(env, "LOG_LEVEL", "info").lower(),
     )
@@ -335,6 +349,15 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         problems.append("the backup box's API needs both BACKUP_TRUENAS_URL and BACKUP_TRUENAS_API_KEY (or neither)")
     elif s.backup_truenas_url and not s.backup_truenas_url.startswith(("wss://", "ws://")):
         problems.append("BACKUP_TRUENAS_URL must start with wss:// (ws:// only for testing)")
+
+    # Matrix is optional, but once any of it is set, all of it must be.
+    matrix = (s.matrix_homeserver_url, s.matrix_access_token, s.matrix_room_id)
+    if any(matrix) and not all(matrix):
+        problems.append("Matrix needs all of MATRIX_HOMESERVER_URL, MATRIX_ACCESS_TOKEN and MATRIX_ROOM_ID (or none of them)")
+    if s.matrix_homeserver_url and not s.matrix_homeserver_url.startswith(("https://", "http://")):
+        problems.append("MATRIX_HOMESERVER_URL must start with https:// (http:// only on a trusted LAN)")
+    if s.matrix_room_id and not s.matrix_room_id.startswith("!"):
+        problems.append(f"MATRIX_ROOM_ID must be a room ID starting with '!', not '{s.matrix_room_id}' (an #alias won't do)")
 
     if not s.power_on_methods:
         problems.append(

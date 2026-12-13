@@ -1,5 +1,5 @@
 """
-The backup box's health, for the report Home Assistant receives.
+The backup box's health, for the report the notifications carry.
 
 Reads what the backup box's own TrueNAS API already knows, while the box is
 on for a backup or a scrub:

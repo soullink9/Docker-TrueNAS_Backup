@@ -10,15 +10,15 @@
 
 # TrueNAS Backup: a backup TrueNAS that wakes, copies and sleeps on its own
 
-One small container on your **primary** TrueNAS looks after a **backup** TrueNAS that is normally switched off. On a schedule it powers the backup box on, runs your existing replication tasks, checks the box's disks, shuts it down again and tells Home Assistant how it went. It is a single container that publishes no port.
+One small container on your **primary** TrueNAS looks after a **backup** TrueNAS that is normally switched off. On a schedule it powers the backup box on, runs your existing replication tasks, checks the box's disks, shuts it down again and tells Home Assistant and/or a Matrix room how it went. It is a single container that publishes no port.
 
 - **Hands-off weekly backups.** Mondays at 1:00 AM by default (cron syntax): power on, replicate, power off.
 - **Your choice of power control.** IPMI and/or Wake-on-LAN to power on, the backup box's own API and/or IPMI to shut down, tried in the order you set.
 - **Scheduled scrubs.** On their own schedule (say monthly), all pools at once, sharing the power-on when a backup is due too.
 - **Disk health in every report.** Pool states, free space with a low-space warning, disk errors and SMART problems.
 - **Survives interruptions.** A run cut off by a reboot of the primary resumes when the container starts again.
-- **Alerts on your phone.** A Home Assistant blueprint you import by URL pushes failures and warnings, and alerts you when no backup has succeeded for a number of days.
-- **Nothing leaves your network.** It only talks to your two TrueNAS boxes, the BMC and Home Assistant. No telemetry, ever.
+- **Alerts on your phone.** A Home Assistant blueprint you import by URL pushes failures and warnings, and alerts you when no backup has succeeded for a number of days. Instead or as well, a bot posts each result to a room on your Matrix homeserver, laid out for Element X.
+- **Nothing leaves your network.** It only talks to your two TrueNAS boxes, the BMC, Home Assistant and your Matrix homeserver. No telemetry, ever.
 - **Locked down.** Runs as an unprivileged user on a read-only filesystem with no Linux capabilities.
 
 ## What's in this repository
@@ -53,13 +53,13 @@ Start with [ARCHITECTURE.md](ARCHITECTURE.md) for how the parts fit together.
 
 | Area | Pages |
 |------|-------|
-| Using it | [Getting Started](docs/Getting-Started.md), [Configuration](docs/Configuration.md), [Home Assistant](docs/Home-Assistant.md), [Wake-on-LAN on an ASRock Rack X570D4U-2L2T](docs/Wake-on-LAN-X570D4U-2L2T.md) |
+| Using it | [Getting Started](docs/Getting-Started.md), [Configuration](docs/Configuration.md), [Home Assistant](docs/Home-Assistant.md), [Matrix](docs/Matrix.md), [Wake-on-LAN on an ASRock Rack X570D4U-2L2T](docs/Wake-on-LAN-X570D4U-2L2T.md) |
 | How it works | [Services](docs/Services.md), [Security and Privacy](docs/Security-and-Privacy.md) |
 | The project | [Roadmap](docs/Roadmap.md), [Development](docs/Development.md), [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md) |
 
 ## Privacy
 
-The container contacts only what you configure: the primary's TrueNAS API (normally on `127.0.0.1`), the backup box's API and SSH port, its BMC, your LAN's Wake-on-LAN broadcast, and your Home Assistant webhook. API keys and the IPMI password come from `.env` or `_FILE` secrets and stay in the container's process; they are never logged or stored. The only thing it stores is the journal of the run in progress, in its `/data` volume. There is no telemetry of any kind. Details: [Security and Privacy](docs/Security-and-Privacy.md).
+The container contacts only what you configure: the primary's TrueNAS API (normally on `127.0.0.1`), the backup box's API and SSH port, its BMC, your LAN's Wake-on-LAN broadcast, your Home Assistant webhook and your Matrix homeserver. API keys, the IPMI password and the Matrix token come from `.env` or `_FILE` secrets and stay in the container's process; they are never logged or stored. The only thing it stores is the journal of the run in progress, in its `/data` volume. There is no telemetry of any kind. Details: [Security and Privacy](docs/Security-and-Privacy.md).
 
 ## Contributing
 
@@ -67,7 +67,7 @@ Issues and suggestions are welcome. This is a personal project, so updates aren'
 
 ## Credits
 
-It talks to [TrueNAS SCALE](https://www.truenas.com/) (iXsystems), BMCs over [IPMI](https://github.com/ipmitool/ipmitool) and [Home Assistant](https://www.home-assistant.io/), and isn't affiliated with any of them.
+It talks to [TrueNAS SCALE](https://www.truenas.com/) (iXsystems), BMCs over [IPMI](https://github.com/ipmitool/ipmitool) [Home Assistant](https://www.home-assistant.io/) and [Matrix](https://matrix.org/), and isn't affiliated with any of them.
 
 It is built on:
 

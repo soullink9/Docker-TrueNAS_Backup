@@ -5,7 +5,7 @@ Docker healthcheck for the TrueNAS backup container.
 scheduler.py rewrites a small status file every 15 seconds. The container is
 healthy when that file is fresh (the scheduler is alive) and the settings had
 no problems. A failed backup does NOT make the container unhealthy: failures
-are reported to Home Assistant, and the next scheduled run tries again.
+are reported to Home Assistant or Matrix, and the next scheduled run tries again.
 
 Prints the problems and exits 1 when unhealthy, so `docker inspect` shows why.
 Run with --status to print the whole status (next backup and scrub, last result).

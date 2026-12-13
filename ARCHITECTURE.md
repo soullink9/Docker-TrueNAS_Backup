@@ -15,6 +15,8 @@ TrueNAS Backup is one Python process in one container on the primary TrueNAS. It
 │       │              │          (127.0.0.1: replication.run) │ ◀── ZFS replication (SSH) ─── │
 │       │              │  health.py                            └───────────────────────────────┘
 │       │              │  notify.py ──── HTTP POST ──▶ Home Assistant webhook ──▶ blueprint ──▶ phone
+│       │              │      │
+│       │              │      └───────── HTTP PUT ──▶ Matrix homeserver room ──▶ Element X ──▶ phone
 │       ▼              ▼                    │
 │  /tmp/…/health.json   /data/run.json      │
 │  (healthcheck.py)     (journal: resume)   │
@@ -30,7 +32,7 @@ TrueNAS Backup is one Python process in one container on the primary TrueNAS. It
 | `power.py` | Power on (IPMI, Wake-on-LAN) and off (the backup box's API, IPMI soft-off), in the configured order; "is it up" and "is it off" checks. |
 | `truenas_api.py` | Minimal JSON-RPC 2.0 client over WebSocket for TrueNAS 25.10+, including job following. |
 | `health.py` | Turns `pool.query` and `alert.list` into report lines and warnings. Pure data in, data out. |
-| `notify.py` | Posts the result to the Home Assistant webhook. |
+| `notify.py` | Posts the result to the Home Assistant webhook and/or a Matrix room (formatted for Element X). |
 | `settings.py` | Reads every environment variable (with `_FILE` and quote handling) and lists every problem at once. |
 | `healthcheck.py` | Docker's health check: is the status file fresh and are the settings valid? |
 | `homeassistant/truenas-backup.yaml` | The blueprint: phone alerts and the daily missed-backup check. |
@@ -61,7 +63,7 @@ TrueNAS Backup is one Python process in one container on the primary TrueNAS. It
 
 - **Host networking, no port.** Wake-on-LAN broadcasts must reach the LAN, and the primary's API is reached on `127.0.0.1`, so the container shares the host's network. That departs from the usual "one shared Docker network, one published port": this container serves nothing, so there is no port to publish and nothing for other containers to reach. To make up for the wider network view it runs unprivileged, read-only and with no capabilities.
 - **No HTTP health endpoint.** With no server, the health check reads a status file the scheduler rewrites every 15 seconds, using the image's own Python.
-- **Failures are alerts, not an unhealthy container.** A failed backup is reported to Home Assistant; the container only goes unhealthy when the scheduler stopped or the settings are wrong, which a restart can't fix either.
+- **Failures are alerts, not an unhealthy container.** A failed backup is reported to Home Assistant or Matrix; the container only goes unhealthy when the scheduler stopped or the settings are wrong, which a restart can't fix either.
 - **The box is never powered off under a running job.** A replication or scrub that times out is left running on TrueNAS and the box left on, because cutting power mid-write is worse than a box left on.
 - **Named volume for `/data`.** Docker gives a new named volume to the image's user (uid 10001), so no `chown` is needed, which a bind mount would.
 - **Alpine base.** The smallest official Python image that carries `ipmitool`. Alpine packages are not pinned by version (old versions leave Alpine's mirrors); the base image digest pins the Alpine release they come from.

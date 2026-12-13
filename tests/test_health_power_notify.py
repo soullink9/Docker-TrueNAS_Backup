@@ -10,6 +10,7 @@ import support  # noqa: F401  (sets up the import path)
 import healthcheck
 import power
 import settings
+import notify
 from notify import Notifier
 from truenas_api import ApiError
 
@@ -180,6 +181,94 @@ class NotifyTest(unittest.TestCase):
     def test_no_url_sends_nothing(self):
         s, _ = settings.load(dict(ENV, HA_WEBHOOK_URL=""))
         self.assertFalse(Notifier(s, opener=None).send("failure", "T", "M"))
+
+
+
+MATRIX = {"MATRIX_HOMESERVER_URL": "https://matrix.lan", "MATRIX_ACCESS_TOKEN": "syt_token",
+          "MATRIX_ROOM_ID": "!abc:matrix.lan"}
+
+RUN_MESSAGE = (
+    "Replication failed: Primary to backup: <boom>. The backup box was left on. Took 12m 3s.\n"
+    "Warning: Pool tank is 85% full (warning at 80%).\n"
+    "tank: ONLINE, 85% used, 3.1 TiB free\n"
+    "SMART: no problems reported"
+)
+
+
+class Answer:
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+    def read(self):
+        return b"{}"
+
+
+class MatrixTest(unittest.TestCase):
+
+    def test_puts_the_message_in_the_room(self):
+        s, problems = settings.load(dict(ENV, HA_WEBHOOK_URL="", **MATRIX))
+        self.assertEqual(problems, [])
+        seen = []
+
+        def opener(request, timeout, context):
+            seen.append(request)
+            return Answer()
+
+        self.assertTrue(Notifier(s, opener=opener).send("failure", "TrueNAS backup failed", RUN_MESSAGE))
+        request = seen[0]
+        self.assertEqual(request.get_method(), "PUT")
+        self.assertTrue(request.full_url.startswith(
+            "https://matrix.lan/_matrix/client/v3/rooms/%21abc%3Amatrix.lan/send/m.room.message/"))
+        self.assertEqual(request.get_header("Authorization"), "Bearer syt_token")
+        body = json.loads(request.data)
+        self.assertEqual(body["msgtype"], "m.text")
+        self.assertEqual(body["format"], "org.matrix.custom.html")
+        self.assertTrue(body["body"].startswith("❌ TrueNAS backup failed\n"))
+
+    def test_layout(self):
+        content = notify.matrix_message("failure", "TrueNAS backup failed", RUN_MESSAGE, "backup-nas")
+        html = content["formatted_body"]
+        self.assertIn("❌ <strong>TrueNAS backup failed</strong>", html)
+        self.assertIn("<strong>Backup box:</strong> backup-nas", html)
+        # One bullet per sentence, labels bold, HTML in the text escaped.
+        self.assertIn("<li><strong>Replication failed:</strong> Primary to backup: &lt;boom&gt;.</li>", html)
+        self.assertIn("<li>Took 12m 3s.</li>", html)
+        self.assertIn("<strong>⚠️ Warnings</strong></p><ul><li>Pool tank is 85% full (warning at 80%).</li>", html)
+        self.assertIn("<li><strong>tank:</strong> ONLINE, 85% used, 3.1 TiB free</li>", html)
+        self.assertIn("• SMART: no problems reported", content["body"])
+
+    def test_success_is_a_quiet_notice(self):
+        content = notify.matrix_message("success", "TrueNAS backup succeeded", "Replication succeeded.", "b")
+        self.assertEqual(content["msgtype"], "m.notice")
+        self.assertTrue(content["body"].startswith("✅ "))
+
+    def test_refusal_is_not_retried_but_both_channels_are_tried(self):
+        s, _ = settings.load(dict(ENV, **MATRIX))
+        tried = []
+
+        def opener(request, timeout, context):
+            tried.append(request.get_method())
+            if request.get_method() == "PUT":
+                raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+            return Answer()
+
+        self.assertFalse(Notifier(s, opener=opener, sleep=lambda _: None).send("test", "T", "M"))
+        self.assertEqual(tried, ["POST", "PUT"])
+
+    def test_busy_server_is_retried_with_the_same_transaction(self):
+        s, _ = settings.load(dict(ENV, HA_WEBHOOK_URL="", **MATRIX))
+        urls = []
+
+        def opener(request, timeout, context):
+            urls.append(request.full_url)
+            if len(urls) < 3:
+                raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, None)
+            return Answer()
+
+        self.assertTrue(Notifier(s, opener=opener, sleep=lambda _: None).send("warning", "T", "M"))
+        self.assertEqual(len(set(urls)), 1)
+        self.assertEqual(len(urls), 3)
 
 
 if __name__ == "__main__":

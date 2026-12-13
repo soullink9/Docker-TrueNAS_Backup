@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
 # TrueNAS Backup: powers a backup TrueNAS on, runs the replication through the
 # primary's API, scrubs and checks its pools, powers it off, and tells Home
-# Assistant how it went. No compilers or build tools are needed: the app is
-# plain Python with one pure-Python package, so there is no separate build stage.
+# Assistant and/or Matrix how it went. No compilers or build tools are needed:
+# the app is plain Python with one pure-Python package, so there is no
+# separate build stage.
 
 # ---------------------------------------------------------------------------
 # 1. runtime: everything the backup cycle needs, and nothing else.

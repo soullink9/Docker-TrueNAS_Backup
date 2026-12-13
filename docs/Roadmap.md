@@ -10,6 +10,7 @@
 | 0.4.0 | Scheduled scrubs; pool and SMART health in every report; daily missed-backup check |
 | 0.5.0 | All pools scrub at once; interrupted runs resume after a restart |
 | 2026.11.30 | Date versions; hardened image (unprivileged, read-only, no capabilities); `_FILE` secrets; pinned builds; shared CI scripts and release checks |
+| 2026.12.13 | Matrix notifications, laid out for Element X |
 
 ## Planned
 

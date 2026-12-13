@@ -84,6 +84,17 @@ Set either `NAME` or `NAME_FILE`, not both: that is reported as a setting proble
 | `HA_WEBHOOK_URL` | empty | The webhook the result is posted to. See [Home Assistant](Home-Assistant.md). |
 | `HA_VERIFY_TLS` | `true` | `false` only for HTTPS with a self-signed certificate. |
 
+## Matrix
+
+Optional: set all three to post each result to a Matrix room as well (or instead). Setup: [Matrix](Matrix.md).
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `MATRIX_HOMESERVER_URL` | empty | Your homeserver's client API, e.g. `https://matrix.example.org`. |
+| `MATRIX_ACCESS_TOKEN` | empty | The bot account's access token. A secret: `MATRIX_ACCESS_TOKEN_FILE` works too. |
+| `MATRIX_ROOM_ID` | empty | The room's ID, starting with `!` (not a `#` alias). The bot must be in the room. |
+| `MATRIX_VERIFY_TLS` | `true` | `false` only for HTTPS with a self-signed certificate. |
+
 ## The container
 
 | Variable | Default | What it does |
@@ -96,7 +107,7 @@ If a setting is missing or wrong, the log lists every problem at start, no backu
 
 ## Logs
 
-Everything goes to the container's output: `docker logs truenas-backup`. A run logs each step (power on, each replication, each scrub, shutdown, the result) at `info`; `warning` and above are things to look at. API keys, passwords and the webhook URL are never logged.
+Everything goes to the container's output: `docker logs truenas-backup`. A run logs each step (power on, each replication, each scrub, shutdown, the result) at `info`; `warning` and above are things to look at. API keys, passwords, the webhook URL and the Matrix token are never logged.
 
 ## The data folder
 

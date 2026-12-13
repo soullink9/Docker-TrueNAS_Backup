@@ -29,3 +29,7 @@ A magic packet (6 × `FF`, then the MAC 16 times) sent as a UDP broadcast to `WO
 ## Home Assistant
 
 One `POST` of a small JSON body to a webhook (`HA_WEBHOOK_URL`) after each run, retried 3 times. The body is described in [Home Assistant](Home-Assistant.md#what-the-container-sends). The blueprint in `homeassistant/` turns it into phone notifications and a missed-backup check.
+
+## Matrix
+
+One `PUT /_matrix/client/v3/rooms/<MATRIX_ROOM_ID>/send/m.room.message/<transaction id>` to your homeserver after each run, signed with the bot's access token, retried 3 times with the same transaction id (so a retry is never posted twice). A refusal (401, 403, 404) is not retried. The message is an `m.text` (an `m.notice` for success, which isn't pushed) with a plain-text `body` and an HTML `formatted_body` (`org.matrix.custom.html`) using only tags Element X renders. Not end-to-end encrypted. Setup: [Matrix](Matrix.md).

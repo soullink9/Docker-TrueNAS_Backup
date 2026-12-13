@@ -57,6 +57,25 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertFalse(s.has_ipmi)
 
+    def test_matrix_is_optional_but_all_or_nothing(self):
+        s, problems = settings.load(GOOD)
+        self.assertFalse(s.has_matrix)
+        matrix = {"MATRIX_HOMESERVER_URL": "https://matrix.lan/", "MATRIX_ACCESS_TOKEN": "syt_x",
+                  "MATRIX_ROOM_ID": "!room:matrix.lan"}
+        s, problems = settings.load(dict(GOOD, **matrix))
+        self.assertEqual(problems, [])
+        self.assertTrue(s.has_matrix)
+        self.assertEqual(s.matrix_homeserver_url, "https://matrix.lan")
+        _, problems = settings.load(dict(GOOD, **dict(matrix, MATRIX_ACCESS_TOKEN="")))
+        self.assertTrue(any("MATRIX_ACCESS_TOKEN" in p for p in problems))
+
+    def test_matrix_bad_values(self):
+        env = dict(GOOD, MATRIX_HOMESERVER_URL="matrix.lan", MATRIX_ACCESS_TOKEN="syt_x",
+                   MATRIX_ROOM_ID="#alerts:matrix.lan", MATRIX_VERIFY_TLS="maybe")
+        text = " ".join(settings.load(env)[1])
+        for name in ["MATRIX_HOMESERVER_URL", "MATRIX_ROOM_ID", "MATRIX_VERIFY_TLS"]:
+            self.assertIn(name, text)
+
     def test_scrub_and_health_settings(self):
         s, problems = settings.load(GOOD)
         self.assertEqual((s.scrub_schedule, s.backup_pools, s.space_warn_percent), ("", [], 80))

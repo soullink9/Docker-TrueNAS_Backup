@@ -29,7 +29,7 @@ Steps:
   6. Shut it down with the methods in POWER_OFF_ORDER that are configured
      (its own TrueNAS API, IPMI soft-off) and wait until it is off: IPMI's
      power status when available, else until it stops answering.
-  7. Send the result to Home Assistant.
+  7. Send the result to Home Assistant and/or Matrix (notify.py).
 
 Interruptions: a run in progress is written down in a journal on a volume.
 If the primary or the container restarts mid-run, the scheduler finds the
@@ -95,7 +95,7 @@ FAILED_JOB_STATES = {"FAILED", "ABORTED"}
 
 @dataclass
 class Outcome:
-    """The result of one cycle; it is what Home Assistant receives."""
+    """The result of one cycle; it is what the notifications carry."""
 
     status: str              # success | failure | warning
     title: str
@@ -711,7 +711,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-shutdown", action="store_true", help="leave the backup box on afterwards")
     parser.add_argument("--scrub", action="store_true", help="also scrub the backup box's pools after the backup")
     parser.add_argument("--scrub-only", action="store_true", help="scrub the backup box's pools, no backup")
-    parser.add_argument("--test-notify", action="store_true", help="only send a test message to Home Assistant")
+    parser.add_argument("--test-notify", action="store_true", help="only send a test message to Home Assistant and/or Matrix")
     args = parser.parse_args(argv)
 
     s, problems = settings_module.load()

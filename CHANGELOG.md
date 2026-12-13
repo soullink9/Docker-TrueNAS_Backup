@@ -5,6 +5,19 @@ time, no leading zeros), with a fourth number from `.2` for another release on t
 heading `## <version>`; changes not released yet collect under `## Unreleased`. Releases before 2026.11.30 used
 `MAJOR.MINOR.PATCH` and keep their old headings.
 
+## Unreleased
+
+### Added
+
+- **Matrix notifications.** Set `MATRIX_HOMESERVER_URL`, `MATRIX_ACCESS_TOKEN` and `MATRIX_ROOM_ID` and a bot account
+  posts each run's result to a room on your homeserver, alongside Home Assistant or instead of it. Messages are laid
+  out for Element X: an emoji status line, which boxes, then short bullet lists with bold labels for warnings and
+  each pool's health, plus a plain-text version for the notification. Success is posted as a quiet notice; failures,
+  warnings and tests push to your phone. `--test-notify` tests both channels. Setup, including the bot account,
+  its token and an unencrypted room: [Matrix](docs/Matrix.md). Optional; nothing changes until it is set.
+- Notifications stop retrying after a refusal (wrong token, bot not in the room, a 4xx answer other than 429), since
+  a retry can't fix it.
+
 ## 2026.12.12
 
 ### Dependencies
