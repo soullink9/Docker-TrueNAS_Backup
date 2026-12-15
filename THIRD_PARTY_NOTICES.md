@@ -26,4 +26,4 @@ Nothing besides the packages above: Python's packages come from PyPI and Alpine'
 
 ## Artwork
 
-The logo (`docs/assets/icon.svg`, `icon.png`) was made for this project and is under its MIT licence. TrueNAS is a trademark of iXsystems, Inc.; this project is not affiliated with iXsystems.
+The logo (`docs/assets/icon.svg`, `icon.png`) and the blueprint icon (`homeassistant/icon.svg`, `icon.png`, `icon@2x.png`) were made for this project and are under its MIT licence. TrueNAS is a trademark of iXsystems, Inc.; this project is not affiliated with iXsystems.

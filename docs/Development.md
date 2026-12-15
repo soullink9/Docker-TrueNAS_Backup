@@ -13,7 +13,8 @@ app/
   truenas_api.py           TrueNAS JSON-RPC 2.0 WebSocket client
   notify.py                Home Assistant webhook
   healthcheck.py           Docker health check
-homeassistant/             the Home Assistant blueprint (imported by URL)
+homeassistant/             the Home Assistant blueprint (imported by URL) and its icon:
+                           icon.svg (source), icon.png 256 px, icon@2x.png 512 px
 tests/                     unit tests (standard library unittest) and the release-script tests
 scripts/                   image and release helpers shared by every workflow
 tools/check.py             offline checks; tools/git-hooks/commit-msg

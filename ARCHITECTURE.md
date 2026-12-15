@@ -36,6 +36,7 @@ TrueNAS Backup is one Python process in one container on the primary TrueNAS. It
 | `settings.py` | Reads every environment variable (with `_FILE` and quote handling) and lists every problem at once. |
 | `healthcheck.py` | Docker's health check: is the status file fresh and are the settings valid? |
 | `homeassistant/truenas-backup.yaml` | The blueprint: phone alerts and the daily missed-backup check. |
+| `homeassistant/icon.png`, `icon@2x.png` | The blueprint's icon (256 and 512 px renders of `icon.svg`), shown by blueprint marketplaces next to the YAML. |
 
 ## A run, start to finish
 
