@@ -14,6 +14,8 @@ inside the container:
     docker exec truenas-backup backup --test-notify   only send a test alert
 
 Steps:
+  0. If the primary's UPS is on battery (UPS_CHECK), don't start: the run
+     is postponed and the scheduler tries again (scheduler.py).
   1. If the backup box is off, power it on with the methods in
      POWER_ON_ORDER that are configured (IPMI, Wake-on-LAN). If it is
      already on, it is left on at the end, unless SHUTDOWN_IF_ALREADY_ON is
@@ -21,15 +23,21 @@ Steps:
   2. Wait for it to answer on CHECK_PORT (SSH), then SETTLE_SECONDS more.
   3. Backup: run each replication task in REPLICATION_TASKS through the
      primary's TrueNAS API, wait for its job, and check the task's state is
-     FINISHED. A failed task is retried REPLICATION_RETRIES times.
+     FINISHED. Then (VERIFY_REPLICATION) check that the newest snapshot each
+     source dataset had before the run is on the target (verify.py); one
+     that isn't fails the task. A failed task is retried REPLICATION_RETRIES
+     times.
   4. Scrub: scrub every pool on the backup box (BACKUP_POOLS, default all)
      through its own API, all at the same time, and check what each found.
-  5. Health: the backup box's pool states, used space and disk errors, and
-     the SMART problems TrueNAS reports (health.py). Needs its API.
+  5. Health: the backup box's pool states, used space and disk errors, the
+     SMART problems TrueNAS reports and each pool's growth and fill forecast
+     from the run history (health.py, history.py; needs its API), and the
+     BMC's sensors and new event-log entries (bmc.py; needs IPMI).
   6. Shut it down with the methods in POWER_OFF_ORDER that are configured
      (its own TrueNAS API, IPMI soft-off) and wait until it is off: IPMI's
      power status when available, else until it stops answering.
-  7. Send the result to Home Assistant and/or Matrix (notify.py).
+  7. Add the run to the history in DATA_DIR and send the result to Home
+     Assistant and/or Matrix (notify.py).
 
 Interruptions: a run in progress is written down in a journal on a volume.
 If the primary or the container restarts mid-run, the scheduler finds the
@@ -53,13 +61,16 @@ import json
 import logging
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+import bmc
 import health as health_module
+import history as history_module
 import settings as settings_module
+import verify
 from notify import Notifier
 from power import Power
 from truenas_api import ApiError, TrueNAS
@@ -88,6 +99,16 @@ SHUTDOWN_POLL_SECONDS = 15
 # rebooting) before the job counts as lost. BOOT_TIMEOUT, if longer.
 MIN_OUTAGE_SECONDS = 300
 
+# TrueNAS's alerts while the primary's UPS is on battery. TrueNAS clears
+# every UPS alert on each UPS event, so one of these being there means the
+# power is still out.
+UPS_ON_BATTERY = {"UPSOnBattery", "UPSBatteryLow"}
+
+# A postponed scheduled run is tried again this often, for this long
+# (scheduler.py), and then given up with an alert.
+UPS_RETRY_MINUTES = 30
+UPS_GIVE_UP_HOURS = 12
+
 # Job states that end a middleware job.
 FINISHED_JOB_STATES = {"SUCCESS"}
 FAILED_JOB_STATES = {"FAILED", "ABORTED"}
@@ -101,6 +122,8 @@ class Outcome:
     title: str
     message: str
     backed_up: bool = False  # every replication finished (feeds the missed-run check)
+    postponed: bool = False  # not started: the primary is on battery
+    details: dict = field(default_factory=dict)   # figures for Home Assistant's sensors
 
     @property
     def ok(self) -> bool:
@@ -204,26 +227,34 @@ class BackupCycle:
     power, api, notifier and box are a power.Power, a truenas_api.TrueNAS
     (the primary), a notify.Notifier and a truenas_api.TrueNAS for the
     backup box (None when its API isn't configured: no scrub, no health).
-    journal (a Journal, or None) lets an interrupted run be resumed. sleep
-    and clock are injectable so the tests can run a 12-hour
-    replication in milliseconds.
+    journal (a Journal, or None) lets an interrupted run be resumed; history
+    (a history.History, or None) keeps the finished runs for the trends.
+    sleep and clock are injectable so the tests can run a 12-hour
+    replication in milliseconds; now is the wall clock the history uses.
     """
 
     def __init__(self, s: settings_module.Settings, power, api, notifier, box=None,
                  journal: Journal | None = None,
+                 history: history_module.History | None = None,
                  sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic,
+                 now: Callable[[], float] = time.time):
         self.s = s
         self.power = power
         self.api = api
         self.notifier = notifier
         self.box = box
         self.journal = journal
+        self.history = history
         self.sleep = sleep
         self.clock = clock
+        self.now = now
         self.started = 0.0
         self.was_on = False
         self.still_running = False
+        self.verified = 0                  # datasets whose newest snapshot was found
+        self.notes: list[str] = []         # report lines that aren't warnings
+        self.warnings: list[str] = []      # warnings found along the way
 
     # ---- helpers ------------------------------------------------------------
 
@@ -319,6 +350,7 @@ class BackupCycle:
             raise JobFailed(f"no replication task named '{name}' exists on the primary", retry=False)
 
         task_id = task["id"]
+        check = self.plan_check(task)
 
         log.info("Starting replication task '%s' (id %s).", name, task_id)
 
@@ -343,6 +375,52 @@ class BackupCycle:
             raise JobFailed(f"'{name}' ended in state {state}: {task_state.get('error') or 'no error text'}")
 
         log.info("Replication '%s' finished.", name)
+
+        if check:
+            self.check_landed(check)
+
+    # ---- did it land? (verify.py) -------------------------------------------
+
+    def plan_check(self, task: dict) -> verify.Plan | None:
+        """Before a task runs: what its run must deliver, or None when it
+        isn't checked (VERIFY_REPLICATION off, no API for the target side,
+        or a kind of task verify.py doesn't cover; the report says which)."""
+
+        if not self.s.verify_replication or not task.get("source_datasets"):
+            return None
+
+        try:
+            check = verify.plan(task, self.api.snapshot_names(task["source_datasets"]))
+        except verify.Unverifiable as exc:
+            self.notes.append(f"Not verified: {exc}")
+            return None
+        except ApiError as exc:
+            self.warnings.append(f"Could not list the snapshots of '{task.get('name')}' to verify it: {exc}")
+            return None
+
+        if check.target_side == "backup" and not self.box:
+            return None           # nothing to read the target with
+
+        return check
+
+    def check_landed(self, check: verify.Plan) -> None:
+        """After a task: raises JobFailed (retried) when a snapshot is missing."""
+
+        side = self.box if check.target_side == "backup" else self.api
+        targets = sorted({target for target, _ in check.expected.values()})
+
+        try:
+            names = side.snapshot_names(targets)
+        except ApiError as exc:
+            self.warnings.append(f"Could not verify '{check.task}' on the target: {exc}")
+            return
+
+        problems = verify.missing(check, names)
+        if problems:
+            raise JobFailed(f"'{check.task}' finished but " + "; ".join(problems))
+
+        self.verified += verify.checked(check)
+        log.info("Verified '%s': the newest snapshots are on the target.", check.task)
 
     def replicate(self) -> list[str]:
         """Runs every task; returns the failures (empty = all good)."""
@@ -465,18 +543,45 @@ class BackupCycle:
     # ---- health -------------------------------------------------------------
 
     def health(self) -> health_module.Health:
-        """The backup box's pools and SMART status; empty without its API."""
+        """The backup box's pools, SMART status and trends (empty without
+        its API), and its BMC's sensors and event log (with IPMI)."""
 
-        if not self.box:
-            return health_module.Health()
+        report = health_module.Health()
 
-        try:
-            return health_module.report(
-                self.box.pools(), self.box.alerts(),
-                self.s.backup_pools, self.s.space_warn_percent,
-            )
-        except ApiError as exc:
-            return health_module.Health(warnings=[f"Health check failed: {exc}"])
+        if self.box:
+            try:
+                report = health_module.report(
+                    self.box.pools(), self.box.alerts(),
+                    self.s.backup_pools, self.s.space_warn_percent,
+                    runs=self.history.runs if self.history else None, now=self.now(),
+                    full_warn_weeks=self.s.full_warn_weeks,
+                )
+            except ApiError as exc:
+                report = health_module.Health(warnings=[f"Health check failed: {exc}"])
+
+        hardware = self.hardware()
+        report.lines += hardware.lines
+        report.warnings += hardware.warnings
+        return report
+
+    def hardware(self) -> bmc.Report:
+        """The BMC's sensors and new event-log entries (IPMI_SENSORS)."""
+
+        if not (self.s.ipmi_sensors and self.s.has_ipmi):
+            return bmc.Report()
+
+        ok, output = self.power.ipmi("sdr", "list")
+        report = bmc.sensors(output) if ok else bmc.Report(warnings=[f"BMC sensors could not be read: {output}"])
+
+        ok, output = self.power.ipmi("sel", "elist")
+        if ok:
+            last = self.history.get("bmc_sel_last") if self.history else None
+            events = bmc.events(output, last)
+            report.warnings += events.warnings
+            if self.history and events.sel_last is not None:
+                self.history.set("bmc_sel_last", events.sel_last)
+
+        return report
 
     # ---- power off ----------------------------------------------------------
 
@@ -530,16 +635,35 @@ class BackupCycle:
     # ---- the cycle ----------------------------------------------------------
 
     def run(self, no_shutdown: bool = False, replicate: bool = True, scrub: bool = False,
-            resume: dict | None = None) -> Outcome:
+            resume: dict | None = None, quiet_postpone: bool = False) -> Outcome:
         """One cycle. resume: the journal of a run that was cut off; this run
         then does the same jobs, keeps its "was the box already on", and
-        takes a scrub that finished meanwhile as its result."""
+        takes a scrub that finished meanwhile as its result. quiet_postpone:
+        a retry of a postponed run, so another postponement isn't notified."""
 
         self.started = self.clock()
         self.was_on = False
         self.still_running = False
+        self.verified = 0
+        self.notes, self.warnings = [], []
 
         what = " and ".join(w for w, on in (("backup", replicate), ("scrub", scrub)) if on)
+
+        # Not while the primary runs on its UPS battery: powering a second box
+        # on for hours would drain it. A resumed run carries on regardless,
+        # as the box is already on.
+        if not resume and self.on_battery():
+            log.warning("The primary's UPS is on battery, so the %s run is postponed.", what)
+            outcome = Outcome(
+                "warning", f"TrueNAS {what} postponed",
+                f"The {what} did not start: the primary TrueNAS is running on its UPS battery. "
+                f"A scheduled run is tried again every {UPS_RETRY_MINUTES} minutes "
+                f"for up to {UPS_GIVE_UP_HOURS} hours.",
+                postponed=True, details={"jobs": what.split(" and "), "postponed": True},
+            )
+            if not quiet_postpone:
+                self.notifier.send(outcome.status, outcome.title, outcome.message, details=outcome.details)
+            return outcome
 
         failures: list[str] = []   # make the run a failure
         warnings: list[str] = []   # make it a warning
@@ -583,7 +707,9 @@ class BackupCycle:
                     failures.append("Replication failed: " + "; ".join(failed))
                 else:
                     backed_up = True
-                    done.append("Replication succeeded.")
+                    done.append(f"Replication succeeded and was verified on {self.verified} "
+                                f"dataset{'s' if self.verified != 1 else ''}." if self.verified
+                                else "Replication succeeded.")
 
             if scrub and self.still_running:
                 warnings.append("Scrub skipped: a replication is still running.")
@@ -593,6 +719,9 @@ class BackupCycle:
                 failures.extend(failed)
 
         report = self.health() if box_up else health_module.Health()
+        # A retried task plans its check again: keep each note and warning once.
+        self.notes = list(dict.fromkeys(self.notes))
+        warnings.extend(dict.fromkeys(self.warnings))
         warnings.extend(report.warnings)
 
         power_note, power_ok = self.end_power(bool(failures), no_shutdown, box_up)
@@ -609,15 +738,52 @@ class BackupCycle:
         sentences = [f"{f.rstrip('.')}." for f in failures] + done
         if power_ok:
             sentences.append(power_note)
-        sentences.append(f"Took {self.elapsed()}.")
+        seconds = int(self.clock() - self.started)
+        jobs = what.split(" and ")
+        usual = history_module.usual_seconds(self.history.runs, jobs) if self.history else None
+        took = f"Took {self.elapsed()}"
+        if usual and seconds > 2 * usual:
+            took += f", about {seconds / usual:.0f} times the usual {usual // 3600}h {(usual % 3600) // 60:02d}m"
+        sentences.append(took + ".")
 
         # First line: what happened. Then one line per warning, then the
-        # backup box's health (one line per pool, and SMART).
+        # backup box's health (one line per pool, SMART and the BMC), then
+        # notes such as a task that couldn't be verified.
         lines = [" ".join(sentences)]
         lines += [f"Warning: {w.rstrip('.')}." for w in warnings]
         lines += report.lines
+        lines += self.notes
 
-        return self.finish(Outcome(status, f"TrueNAS {what} {verb}", "\n".join(lines), backed_up))
+        details = {
+            "jobs": jobs,
+            "duration_seconds": seconds,
+            "verified_datasets": self.verified,
+            "pools": report.details,
+            "postponed": False,
+        }
+
+        outcome = Outcome(status, f"TrueNAS {what} {verb}", "\n".join(lines), backed_up, details=details)
+
+        if self.history:
+            self.history.add({"finished": self.now(), "jobs": jobs, "status": status,
+                              "seconds": seconds, "pools": report.pools})
+
+        return self.finish(outcome)
+
+    def on_battery(self) -> bool:
+        """Whether the primary's UPS is on battery (UPS_CHECK), from its alerts.
+        If the alerts can't be read, the run goes ahead."""
+
+        if not self.s.ups_check:
+            return False
+
+        try:
+            alerts = self.api.alerts()
+        except ApiError as exc:
+            log.warning("Could not read the primary's alerts to check its UPS: %s", exc)
+            return False
+
+        return any(a.get("klass") in UPS_ON_BATTERY and not a.get("dismissed") for a in alerts)
 
     def finish(self, outcome: Outcome) -> Outcome:
 
@@ -626,7 +792,8 @@ class BackupCycle:
         else:
             log.warning(outcome.message)
 
-        self.notifier.send(outcome.status, outcome.title, outcome.message, outcome.backed_up)
+        self.notifier.send(outcome.status, outcome.title, outcome.message, outcome.backed_up,
+                           details=outcome.details)
 
         if self.journal:
             self.journal.clear()
@@ -650,6 +817,7 @@ def build(s: settings_module.Settings) -> BackupCycle:
         notifier=Notifier(s),
         box=box,
         journal=Journal.for_settings(s),
+        history=history_module.History.in_dir(s.data_dir),
     )
 
 
@@ -680,7 +848,7 @@ class RunLock:
 
 def run_locked(s: settings_module.Settings, no_shutdown: bool = False,
                replicate: bool = True, scrub: bool = False,
-               resume: dict | None = None) -> Outcome | None:
+               resume: dict | None = None, quiet_postpone: bool = False) -> Outcome | None:
     """Runs one cycle unless another is running (then returns None)."""
 
     lock = RunLock()
@@ -690,7 +858,49 @@ def run_locked(s: settings_module.Settings, no_shutdown: bool = False,
         return None
 
     try:
-        return build(s).run(no_shutdown=no_shutdown, replicate=replicate, scrub=scrub, resume=resume)
+        return build(s).run(no_shutdown=no_shutdown, replicate=replicate, scrub=scrub, resume=resume,
+                            quiet_postpone=quiet_postpone)
+    finally:
+        lock.release()
+
+
+# ---- the box on its own (Matrix commands: !wake, !shutdown) -------------------
+
+def wake_box(s: settings_module.Settings, until: str) -> str | None:
+    """Powers the backup box on and waits until it answers; returns what
+    happened, or None when a run holds the lock. until: when it will be
+    shut down again, for the message."""
+
+    lock = RunLock()
+    if not lock.acquire():
+        return None
+
+    try:
+        cycle = build(s)
+        try:
+            cycle.start_backup_box()
+        except Aborted as exc:
+            return f"{exc}."
+        return f"{s.display_name} is on and will be shut down at {until}."
+    finally:
+        lock.release()
+
+
+def shut_down_box(s: settings_module.Settings) -> str | None:
+    """Shuts the backup box down now; returns what happened, or None when a
+    run holds the lock."""
+
+    lock = RunLock()
+    if not lock.acquire():
+        return None
+
+    try:
+        cycle = build(s)
+        if not cycle.power.is_on():
+            return f"{s.display_name} is already off."
+        if cycle.shut_down():
+            return f"{s.display_name} shut down."
+        return f"{s.display_name} did not shut down within {s.shutdown_timeout // 60} minutes. Check it."
     finally:
         lock.release()
 

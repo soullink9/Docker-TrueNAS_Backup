@@ -5,6 +5,36 @@ time, no leading zeros), with a fourth number from `.2` for another release on t
 heading `## <version>`; changes not released yet collect under `## Unreleased`. Releases before 2026.11.30 used
 `MAJOR.MINOR.PATCH` and keep their old headings.
 
+## Unreleased
+
+### Added
+
+- **Checks that the copy landed.** After each replication task, the newest snapshot each source dataset had before
+  the run must be on the backup box (found through `pool.snapshot.query` on both boxes, names only). If it isn't, the
+  task counts as failed and is retried, even though TrueNAS said it finished. The report says "Replication
+  succeeded and was verified on N datasets". Pull tasks, name-regex tasks and schedule-matching tasks can't be
+  checked this way and get a "Not verified" line instead. On by default; `VERIFY_REPLICATION=false` turns it off.
+  How it works: [Services](docs/Services.md#checking-that-the-copy-landed).
+- **Trends.** Every finished run is kept in `/data/history.json` (the last 150). Each pool's report line now shows how
+  much it grew since the last run and, with three runs over two weeks, when it will be full at that rate;
+  `FULL_WARN_WEEKS` (default 12, `0` off) warns ahead of time. A run that takes more than twice its usual time says
+  so. TrueNAS 25.10 has no SMART API to read attributes from, so SMART stays as TrueNAS's own alerts.
+- **BMC hardware check.** With IPMI, each run reads the BMC's sensors (a line with the count and the hottest one; a
+  warning for any out of range) and the new System Event Log entries since the last run (warnings, leaving out the
+  power and boot events a run causes itself). `IPMI_SENSORS=false` turns it off.
+- **UPS awareness.** While the primary's UPS is on battery (its `UPSOnBattery` or `UPSBatteryLow` alert), a run
+  doesn't start: you get one "postponed" warning, it is tried again every 30 minutes quietly, and it is skipped with
+  an alert after 12 hours. A run already under way carries on. `UPS_CHECK=false` turns it off.
+- **Matrix commands.** With `MATRIX_COMMAND_USERS` set, the people named can type `!status`, `!backup`, `!scrub`,
+  `!wake [hours]` (power the backup box on, 2 hours by default) and `!shutdown` in the room. The container reads the
+  room with a long-poll `/sync`, so it still publishes no port. Commands sent before it started are skipped. See
+  [Matrix](docs/Matrix.md#commands).
+- **Home Assistant dashboard sensors.** `homeassistant/truenas-backup-sensors.yaml` is a package of template sensors:
+  last result, last success, run time, verified datasets, pool use and days until full. The webhook body gains a
+  `details` object with those figures, and the blueprint (now **v2026.12.20**) passes every result on as a
+  `truenas_backup_result` event for them. Re-import the blueprint to use the sensors; nothing else changes in it. See
+  [Home Assistant](docs/Home-Assistant.md#dashboard-sensors).
+
 ## 2026.12.13
 
 ### Added

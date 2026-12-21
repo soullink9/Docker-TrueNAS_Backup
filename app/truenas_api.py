@@ -142,7 +142,8 @@ class TrueNAS:
     # ---- what the backup cycle needs ---------------------------------------
 
     def find_replication(self, name: str) -> dict | None:
-        """The replication task with exactly this name, or None."""
+        """The replication task with exactly this name, or None. The row
+        includes its SSH credentials, so it is never logged whole."""
 
         with self.session() as conn:
             rows = conn.call("replication.query", [["name", "=", name]])
@@ -177,6 +178,27 @@ class TrueNAS:
             return {}
 
         return rows[0].get("state") or {}
+
+    def snapshot_names(self, datasets: list[str]) -> dict[str, list[str]]:
+        """The snapshot names (after the @) of each dataset, not its children.
+
+        Asks for names only and filters by dataset, the one form of
+        pool.snapshot.query TrueNAS answers without reading every snapshot's
+        properties, so it stays quick with thousands of snapshots. Used on
+        both boxes to check that a replication landed (verify.py).
+        """
+
+        with self.session() as conn:
+            rows = conn.call("pool.snapshot.query", [["dataset", "in", datasets]], {"select": ["name"]}) or []
+
+        names: dict[str, list[str]] = {d: [] for d in datasets}
+
+        for row in rows:
+            dataset, _, snapshot = str(row.get("name", "")).partition("@")
+            if snapshot:
+                names.setdefault(dataset, []).append(snapshot)
+
+        return names
 
     # ---- what the backup box's own API is used for ---------------------------
 

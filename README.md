@@ -15,9 +15,14 @@ One small container on your **primary** TrueNAS looks after a **backup** TrueNAS
 - **Hands-off weekly backups.** Mondays at 1:00 AM by default (cron syntax): power on, replicate, power off.
 - **Your choice of power control.** IPMI and/or Wake-on-LAN to power on, the backup box's own API and/or IPMI to shut down, tried in the order you set.
 - **Scheduled scrubs.** On their own schedule (say monthly), all pools at once, sharing the power-on when a backup is due too.
-- **Disk health in every report.** Pool states, free space with a low-space warning, disk errors and SMART problems.
+- **Checks the copy really landed.** After each replication it looks for the newest snapshot of every source dataset on the backup box, so a task that "succeeded" without sending is caught and retried.
+- **Disk and hardware health in every report.** Pool states, free space with a low-space warning, disk errors, SMART problems, and with IPMI the BMC's sensors and new hardware events.
+- **Trends, not just a snapshot.** How much each pool grew since the last run, when it will be full at that rate (with an early warning), and a note when a run took far longer than usual.
+- **Power-cut aware.** A run waits while the primary's UPS is on battery and tries again when the power is back.
 - **Survives interruptions.** A run cut off by a reboot of the primary resumes when the container starts again.
 - **Alerts on your phone.** A Home Assistant blueprint you import by URL pushes failures and warnings, and alerts you when no backup has succeeded for a number of days. Instead or as well, a bot posts each result to a room on your Matrix homeserver, laid out for Element X.
+- **Commands from your phone.** In that Matrix room, `!status`, `!backup`, `!scrub`, `!wake 3` (power the backup box on for three hours) and `!shutdown`.
+- **Dashboard sensors.** A Home Assistant package adds sensors for the last result, last success, run time, pool use and when the pools will be full.
 - **Nothing leaves your network.** It only talks to your two TrueNAS boxes, the BMC, Home Assistant and your Matrix homeserver. No telemetry, ever.
 - **Locked down.** Runs as an unprivileged user on a read-only filesystem with no Linux capabilities.
 
@@ -26,7 +31,7 @@ One small container on your **primary** TrueNAS looks after a **backup** TrueNAS
 | Folder | What it is |
 |--------|------------|
 | `app/` | The container's Python code: scheduler, backup cycle, power control, TrueNAS API client, health report, notifications |
-| `homeassistant/` | The Home Assistant blueprint for alerts |
+| `homeassistant/` | The Home Assistant blueprint for alerts, and a package of dashboard sensors |
 | `docs/` | Every page of documentation |
 | `tests/` | Unit tests and the release-script tests |
 | `scripts/`, `tools/` | Image, release and check scripts shared by every workflow |
@@ -59,7 +64,7 @@ Start with [ARCHITECTURE.md](ARCHITECTURE.md) for how the parts fit together.
 
 ## Privacy
 
-The container contacts only what you configure: the primary's TrueNAS API (normally on `127.0.0.1`), the backup box's API and SSH port, its BMC, your LAN's Wake-on-LAN broadcast, your Home Assistant webhook and your Matrix homeserver. API keys, the IPMI password and the Matrix token come from `.env` or `_FILE` secrets and stay in the container's process; they are never logged or stored. The only thing it stores is the journal of the run in progress, in its `/data` volume. There is no telemetry of any kind. Details: [Security and Privacy](docs/Security-and-Privacy.md).
+The container contacts only what you configure: the primary's TrueNAS API (normally on `127.0.0.1`), the backup box's API and SSH port, its BMC, your LAN's Wake-on-LAN broadcast, your Home Assistant webhook and your Matrix homeserver. API keys, the IPMI password and the Matrix token come from `.env` or `_FILE` secrets and stay in the container's process; they are never logged or stored. All it stores, in its `/data` volume, is the journal of the run in progress, a history of past runs (times, results, pool sizes) and when a Matrix `!wake` ends. There is no telemetry of any kind. Details: [Security and Privacy](docs/Security-and-Privacy.md).
 
 ## Contributing
 

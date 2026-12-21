@@ -10,19 +10,20 @@ Each message is laid out to read at a glance on a phone: a status line, which bo
 ⚠️ TrueNAS backup needs a look
 Backup box: backup-nas · Sent by: truenas
 
-• Replication succeeded.
-• The backup box was shut down.
+• Replication succeeded and was verified on 3 datasets.
+• The backup box shut down.
 • Took 1h 12m.
 
 ⚠️ Warnings
 • Pool tank is 85% full (warning at 80%).
 
 💽 Backup box health
-• tank: ONLINE, 85% used, 3.1 TiB free
+• tank: ONLINE, 85% used, 3.1 TiB free, +112.4 GiB since the last run, full in about 28 weeks
 • SMART: no problems reported
+• BMC: 42 sensors read, none out of range, hottest CPU Temp 51 °C
 ```
 
-In Element X the title and the labels (`Backup box:`, `tank:`, `SMART:`) are bold. The status line is the first line, so it is also what the lock-screen notification shows.
+In Element X the title and the labels (`Backup box:`, `tank:`, `SMART:`, `BMC:`) are bold. The status line is the first line, so it is also what the lock-screen notification shows.
 
 | Status | Marker | Does your phone buzz? |
 |--------|--------|-----------------------|
@@ -101,6 +102,29 @@ docker exec truenas-backup backup --test-notify
 
 A 🔔 message should arrive in the room. With both Home Assistant and Matrix set, the test goes to both and fails if either one fails.
 
+## Commands
+
+You can also talk to the container from the room. Set who may, in `.env`, with full Matrix IDs:
+
+```sh
+MATRIX_COMMAND_USERS=@you:example.org
+```
+
+then `docker compose up -d`. Anyone else's messages are ignored, so other people in the room can read results but not start anything. Type a command as a normal message:
+
+| Command | What it does |
+|---------|--------------|
+| `!status` | The next backup and scrub, whether a run is in progress or queued, the last result, and whether the backup box is on |
+| `!backup` | Runs a backup now, or right after the run in progress |
+| `!scrub` | Scrubs the backup box's pools now (needs its API) |
+| `!wake [hours]` | Powers the backup box on and keeps it on, 2 hours by default, up to 72 (`!wake 4` or `!wake 4h`). Then it is shut down. A backup that runs meanwhile finds the box on and leaves it on. |
+| `!shutdown` (or `!sleep`) | Shuts the backup box down now, after the run in progress, and ends a `!wake` |
+| `!help` | The list of commands |
+
+Each command gets a short answer, sent as a quiet notice. A run started this way reports its result as usual. The end of a `!wake` is kept in `/data/wake.json`, so if the container restarts in the meantime the box is still shut down on time. Commands sent while the container was stopped are not carried out later.
+
+The bot needs nothing more than for notifications: it reads the room with the same token. Commands go through the unencrypted room like the results, so anyone who can read your homeserver's database could see them; they only start the backup tool's own actions and carry no secrets.
+
 ## Encryption
 
 The container sends ordinary, unencrypted messages. End-to-end encryption would need a Matrix crypto library in the image, keys for the bot's device kept in `/data`, and you verifying that device: a heavy dependency and new state for a few lines of text a week. What that means:
@@ -122,3 +146,4 @@ The log (`docker logs truenas-backup`) says what the homeserver answered:
 | `HTTP 429` or `5xx` | The homeserver is busy; it is tried 3 times, 5 seconds apart. |
 | `Matrix not reached` | The URL or the network. A self-signed certificate needs `MATRIX_VERIFY_TLS=false`. |
 | It arrives but your phone stays quiet | Success is quiet on purpose. For the others, check the room's notification setting in Element X. |
+| A command gets no answer | Your full ID must be in `MATRIX_COMMAND_USERS` (check the spelling, including the server part). At start the log says `Listening for commands in the Matrix room from ...`; a `Reading the Matrix room failed` line says why it can't. |

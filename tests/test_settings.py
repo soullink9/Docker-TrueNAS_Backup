@@ -138,9 +138,6 @@ class ResolveTest(unittest.TestCase):
         self.assertTrue(any("LOG_LEVEL" in p for p in problems))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class PowerMethodsTest(unittest.TestCase):
 
@@ -192,3 +189,32 @@ class PowerMethodsTest(unittest.TestCase):
         self.assertIn("POWER_ON_ORDER: 'magic'", text)
         self.assertIn("IPMI needs all of", text)
         self.assertIn("BACKUP_TRUENAS_API_KEY", text)
+
+
+class NewSettingsTest(unittest.TestCase):
+
+    MATRIX = {"MATRIX_HOMESERVER_URL": "https://matrix.lan", "MATRIX_ACCESS_TOKEN": "t",
+              "MATRIX_ROOM_ID": "!room:matrix.lan"}
+
+    def test_defaults(self):
+        s, problems = settings.load(GOOD)
+        self.assertEqual(problems, [])
+        self.assertTrue(s.verify_replication and s.ups_check and s.ipmi_sensors)
+        self.assertEqual(s.full_warn_weeks, 12)
+        self.assertFalse(s.has_commands)
+
+    def test_command_users(self):
+        s, problems = settings.load(dict(GOOD, **self.MATRIX, MATRIX_COMMAND_USERS="@soul:matrix.lan, @kid:matrix.lan"))
+        self.assertEqual(problems, [])
+        self.assertEqual(s.matrix_command_users, ["@soul:matrix.lan", "@kid:matrix.lan"])
+        self.assertTrue(s.has_commands)
+
+    def test_bad_command_users(self):
+        _, problems = settings.load(dict(GOOD, MATRIX_COMMAND_USERS="soul"))
+        text = " ".join(problems)
+        self.assertIn("'soul' is not a Matrix user ID", text)
+        self.assertIn("MATRIX_COMMAND_USERS needs the Matrix settings", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

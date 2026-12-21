@@ -44,6 +44,7 @@ class FakePower:
         self.powers_off = powers_off
         self.power_on_works = power_on_works
         self.calls = []
+        self.ipmi_calls = []
 
     def is_on(self):
         return self.on
@@ -69,19 +70,34 @@ class FakePower:
     def is_off(self):
         return not self.on
 
+    def ipmi(self, *args):
+        """The BMC: no sensors and an empty event log unless a test sets them."""
+        self.ipmi_calls.append(" ".join(args))
+        return True, getattr(self, "bmc_" + args[0], "")
+
 
 class FakeApi:
     """Job states are handed out in order, one per poll."""
 
-    def __init__(self, tasks=None, job_states=None, final_state="FINISHED", fail_start=False):
+    def __init__(self, tasks=None, job_states=None, final_state="FINISHED", fail_start=False,
+                 alerts=(), snapshots=None, task_fields=None):
         self.tasks = tasks if tasks is not None else {"Primary to backup": 7}
         self.job_states = list(job_states) if job_states is not None else ["RUNNING", "SUCCESS"]
         self.final_state = final_state
         self.fail_start = fail_start
         self.runs = []
+        self._alerts = list(alerts)
+        self.snapshots = snapshots or {}          # dataset -> snapshot names
+        self.task_fields = task_fields or {}      # extra fields of every task (verify.py)
 
     def find_replication(self, name):
-        return {"id": self.tasks[name], "name": name} if name in self.tasks else None
+        return dict(self.task_fields, id=self.tasks[name], name=name) if name in self.tasks else None
+
+    def alerts(self):
+        return self._alerts
+
+    def snapshot_names(self, datasets):
+        return {d: list(self.snapshots.get(d, [])) for d in datasets}
 
     def run_replication(self, task_id):
         if self.fail_start:
@@ -103,9 +119,11 @@ class FakeNotifier:
 
     def __init__(self):
         self.sent = []
+        self.details = []
 
-    def send(self, status, title, message, backed_up=False):
+    def send(self, status, title, message, backed_up=False, details=None):
         self.sent.append((status, title, message, backed_up))
+        self.details.append(details)
         return True
 
 
@@ -128,9 +146,11 @@ class FakeBox:
     """The backup box's own API. A scrub runs for `polls` looks at the pools,
     then finishes with errors[pool] errors. scrub_job: the job's state."""
 
-    def __init__(self, pools=None, alerts=(), polls=2, errors=None, scrub_job="RUNNING", down=False):
+    def __init__(self, pools=None, alerts=(), polls=2, errors=None, scrub_job="RUNNING", down=False,
+                 snapshots=None):
         self._pools = pools if pools is not None else [pool()]
         self._alerts = list(alerts)
+        self.snapshots = snapshots or {}          # dataset -> snapshot names
         self.polls = polls
         self.errors = errors or {}
         self.scrub_job = scrub_job
@@ -167,14 +187,19 @@ class FakeBox:
         return {"id": job_id, "state": self.scrub_job,
                 "error": "pool is busy" if self.scrub_job == "FAILED" else None}
 
+    def snapshot_names(self, datasets):
+        if self.down:
+            raise ApiError("cannot connect")
+        return {d: list(self.snapshots.get(d, [])) for d in datasets}
 
-def make(power=None, api=None, box=None, journal=None, **env):
+
+def make(power=None, api=None, box=None, journal=None, history=None, now=None, **env):
     s, problems = settings.load(dict(ENV, **env))
     assert problems == [], problems
     clock = Clock()
     cycle = backup.BackupCycle(
         s, power or FakePower(), api or FakeApi(), FakeNotifier(), box=box, journal=journal,
-        sleep=clock.sleep, clock=clock.time,
+        history=history, sleep=clock.sleep, clock=clock.time, now=now or (lambda: 1_800_000_000.0),
     )
     return cycle
 
@@ -449,6 +474,154 @@ class HealthReportTest(unittest.TestCase):
     def test_no_box_api_means_no_health_section(self):
         outcome = make().run()
         self.assertNotIn("SMART", outcome.message)
+
+
+TASK_FIELDS = {
+    "direction": "PUSH", "transport": "SSH", "source_datasets": ["tank/data"],
+    "target_dataset": "backup/tank-data", "periodic_snapshot_tasks": [{"naming_schema": "auto-%Y-%m-%d_%H-%M"}],
+}
+NEWEST = "auto-2026-12-20_00-00"
+
+
+class VerifyTest(unittest.TestCase):
+
+    def api(self, **kw):
+        return FakeApi(task_fields=TASK_FIELDS,
+                       snapshots={"tank/data": ["auto-2026-12-13_00-00", NEWEST]}, **kw)
+
+    def test_newest_snapshot_on_the_target_is_verified(self):
+        box = FakeBox(snapshots={"backup/tank-data": ["auto-2026-12-13_00-00", NEWEST]})
+        outcome = make(api=self.api(), box=box).run()
+        self.assertEqual(outcome.status, "success")
+        self.assertIn("Replication succeeded and was verified on 1 dataset.", outcome.message)
+        self.assertEqual(outcome.details["verified_datasets"], 1)
+
+    def test_missing_snapshot_fails_after_a_retry(self):
+        api = self.api(job_states=["SUCCESS", "SUCCESS"])
+        box = FakeBox(snapshots={"backup/tank-data": ["auto-2026-12-13_00-00"]})
+        outcome = make(api=api, box=box).run()
+        self.assertEqual(outcome.status, "failure")
+        self.assertEqual(len(api.runs), 2)
+        self.assertIn(f"tank/data@{NEWEST} is not on the target (backup/tank-data)", outcome.message)
+        self.assertFalse(outcome.backed_up)
+
+    def test_retry_that_delivers_is_a_success(self):
+        api = self.api(job_states=["SUCCESS", "SUCCESS"])
+        box = FakeBox(snapshots={"backup/tank-data": []})
+        real = api.run_replication
+
+        def run_replication(task_id):
+            if api.runs:                                    # the second run delivers
+                box.snapshots["backup/tank-data"] = [NEWEST]
+            return real(task_id)
+
+        api.run_replication = run_replication
+        self.assertEqual(make(api=api, box=box).run().status, "success")
+
+    def test_task_that_cannot_be_checked_is_a_note(self):
+        api = FakeApi(task_fields=dict(TASK_FIELDS, name_regex="auto-.*"))
+        outcome = make(api=api, box=FakeBox()).run()
+        self.assertEqual(outcome.status, "success")
+        self.assertIn("Not verified: 'Primary to backup' picks snapshots by a name regex", outcome.message)
+
+    def test_can_be_turned_off(self):
+        box = FakeBox(snapshots={})
+        outcome = make(api=self.api(), box=box, VERIFY_REPLICATION="false").run()
+        self.assertEqual(outcome.status, "success")
+        self.assertIn("Replication succeeded.", outcome.message)
+
+
+class UpsTest(unittest.TestCase):
+
+    ON_BATTERY = [{"klass": "UPSOnBattery", "dismissed": False}]
+
+    def test_on_battery_postpones_without_powering_on(self):
+        cycle = make(api=FakeApi(alerts=self.ON_BATTERY))
+        outcome = cycle.run()
+        self.assertTrue(outcome.postponed)
+        self.assertEqual(outcome.title, "TrueNAS backup postponed")
+        self.assertEqual(cycle.power.calls, [])
+        self.assertEqual(cycle.api.runs, [])
+        self.assertEqual(cycle.notifier.sent[0][0], "warning")
+
+    def test_a_retry_is_postponed_quietly(self):
+        cycle = make(api=FakeApi(alerts=self.ON_BATTERY))
+        self.assertTrue(cycle.run(quiet_postpone=True).postponed)
+        self.assertEqual(cycle.notifier.sent, [])
+
+    def test_other_alerts_and_the_setting(self):
+        online = [{"klass": "UPSOnline", "dismissed": False}]
+        self.assertFalse(make(api=FakeApi(alerts=online)).run().postponed)
+        self.assertFalse(make(api=FakeApi(alerts=self.ON_BATTERY), UPS_CHECK="false").run().postponed)
+
+    def test_a_resumed_run_carries_on(self):
+        cut_off = {"jobs": ["backup"], "started": 4_000, "was_on": False}
+        outcome = make(api=FakeApi(alerts=self.ON_BATTERY), power=FakePower(on=True)).run(resume=cut_off)
+        self.assertFalse(outcome.postponed)
+
+
+class TrendAndHardwareTest(unittest.TestCase):
+
+    NOW = 1_800_000_000.0
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        from history import History
+        self.history = History(Path(self.dir.name) / "history.json")
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_runs_are_recorded_and_trends_reported(self):
+        for days, used in ((21, 85), (14, 86), (7, 87)):
+            self.history.add({"finished": self.NOW - days * 86400, "jobs": ["backup"], "status": "success",
+                              "seconds": 3600, "pools": {"tank": {"size": 100 * 2**40, "allocated": used * 2**40}}})
+        cycle = make(box=FakeBox(pools=[pool(used=88)]), history=self.history, now=lambda: self.NOW,
+                     SPACE_WARN_PERCENT="0")
+        outcome = cycle.run()
+        self.assertIn("tank: ONLINE, 88% used, 12.0 TiB free, +1.0 TiB since the last run, full in about 12 weeks",
+                      outcome.message)
+        self.assertEqual(outcome.status, "success")              # 12 weeks is not under 12
+        self.assertEqual(outcome.details["pools"][0]["full_in_weeks"], 12.0)
+        self.assertEqual(len(self.history.runs), 4)
+        self.assertEqual(self.history.runs[-1]["pools"]["tank"]["allocated"], 88 * 2**40)
+
+    def test_filling_up_soon_is_a_warning(self):
+        for days, used in ((21, 85), (14, 87), (7, 89)):
+            self.history.add({"finished": self.NOW - days * 86400, "pools": {
+                "tank": {"size": 100 * 2**40, "allocated": used * 2**40}}})
+        outcome = make(box=FakeBox(pools=[pool(used=91)]), history=self.history, now=lambda: self.NOW,
+                       SPACE_WARN_PERCENT="0").run()
+        self.assertEqual(outcome.status, "warning")
+        self.assertIn("Pool tank will be full in about 4 weeks at its current growth", outcome.message)
+
+    def test_a_slow_run_says_so(self):
+        for days in (21, 14, 7):
+            self.history.add({"finished": self.NOW - days * 86400, "jobs": ["backup"], "status": "success",
+                              "seconds": 600})
+        api = FakeApi(job_states=["RUNNING"] * 5 + ["SUCCESS"])            # 3 minutes of polling, after 20 of settling
+        outcome = make(api=api, history=self.history, SETTLE_SECONDS="1200").run()
+        self.assertIn("Took 0h 23m, about 2 times the usual 0h 10m.", outcome.message)
+
+    def test_bmc_sensors_and_new_events(self):
+        self.history.set("bmc_sel_last", 1)
+        power = FakePower()
+        power.bmc_sdr = "CPU Temp | 91 degrees C | cr\nFAN1 | 1200 RPM | ok"
+        power.bmc_sel = ("1 | 12/07/2026 | 01:00 | Memory | Correctable ECC | Asserted\n"
+                         "2 | 12/20/2026 | 01:00 | Memory | Correctable ECC | Asserted")
+        outcome = make(power=power, history=self.history).run()
+        self.assertEqual(outcome.status, "warning")
+        self.assertIn("BMC: 2 sensors read, 1 out of range, hottest CPU Temp 91 °C", outcome.message)
+        self.assertIn("Warning: BMC sensor CPU Temp: 91 degrees C (cr).", outcome.message)
+        self.assertIn("Warning: BMC event: 12/20/2026 01:00 Memory Correctable ECC Asserted.", outcome.message)
+        self.assertNotIn("12/07/2026", outcome.message)
+        self.assertEqual(self.history.get("bmc_sel_last"), 2)
+        self.assertEqual(power.ipmi_calls, ["sdr list", "sel elist"])
+
+    def test_bmc_check_can_be_turned_off(self):
+        power = FakePower()
+        make(power=power, IPMI_SENSORS="false").run()
+        self.assertEqual(power.ipmi_calls, [])
 
 
 if __name__ == "__main__":

@@ -25,7 +25,8 @@ import cronspec
 
 DEFAULT_SCHEDULE = "0 1 * * mon"
 
-# The one writable folder: the journal of the run in progress lives here.
+# The one writable folder: the journal of the run in progress, the run
+# history and the Matrix commands' wake timer live here.
 DEFAULT_DATA_DIR = "/data"
 
 LOG_LEVELS = ("debug", "info", "warning", "error")
@@ -56,6 +57,9 @@ class Settings:
     # the used-space percentage that raises a warning (0 = never)
     backup_pools: list[str] = field(default_factory=list)
     space_warn_percent: int = 80
+    # Warn when a pool's growth says it will be full within this many weeks
+    # (0 = never); the forecast comes from the run history in DATA_DIR
+    full_warn_weeks: int = 12
 
     # The backup box
     backup_host: str = ""
@@ -70,6 +74,8 @@ class Settings:
     wol_broadcast: str = "255.255.255.255"
     power_on_order: list[str] = field(default_factory=lambda: list(POWER_ON_METHODS))
     power_off_order: list[str] = field(default_factory=lambda: list(POWER_OFF_METHODS))
+    # Read the BMC's sensors and new event-log entries during each run (IPMI only)
+    ipmi_sensors: bool = True
 
     # The backup box's own TrueNAS API (shuts it down cleanly)
     backup_truenas_url: str = ""
@@ -86,6 +92,10 @@ class Settings:
     replication_retries: int = 1
     retry_wait: int = 300
     replication_timeout: int = 43200
+    # Check that each source dataset's newest snapshot reached the target
+    verify_replication: bool = True
+    # Postpone a run while the primary's UPS is on battery
+    ups_check: bool = True
 
     # Timing
     boot_timeout: int = 900
@@ -105,6 +115,8 @@ class Settings:
     matrix_access_token: str = ""
     matrix_room_id: str = ""
     matrix_verify_tls: bool = True
+    # Matrix users allowed to send commands (!backup, !status, ...); [] = off
+    matrix_command_users: list[str] = field(default_factory=list)
 
     # The container itself
     data_dir: str = DEFAULT_DATA_DIR
@@ -142,6 +154,10 @@ class Settings:
     @property
     def has_matrix(self) -> bool:
         return bool(self.matrix_homeserver_url and self.matrix_access_token and self.matrix_room_id)
+
+    @property
+    def has_commands(self) -> bool:
+        return self.has_matrix and bool(self.matrix_command_users)
 
     @property
     def display_name(self) -> str:
@@ -235,7 +251,8 @@ def _str(env: Mapping[str, str], name: str, default: str = "") -> str:
 
 
 def parse_list(raw: str) -> list[str]:
-    """A comma-separated list (REPLICATION_TASKS, BACKUP_POOLS), in order, no repeats."""
+    """A comma-separated list (REPLICATION_TASKS, BACKUP_POOLS,
+    MATRIX_COMMAND_USERS), in order, no repeats."""
 
     names: list[str] = []
 
@@ -282,6 +299,7 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         scrub_timeout=_int(env, "SCRUB_TIMEOUT", 172800, problems, minimum=600),
         backup_pools=parse_list(env.get("BACKUP_POOLS", "")),
         space_warn_percent=_int(env, "SPACE_WARN_PERCENT", 80, problems),
+        full_warn_weeks=_int(env, "FULL_WARN_WEEKS", 12, problems),
         backup_host=_str(env, "BACKUP_HOST"),
         backup_name=_str(env, "BACKUP_NAME"),
         check_port=_int(env, "CHECK_PORT", 22, problems, minimum=1),
@@ -292,6 +310,7 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         wol_broadcast=_str(env, "WOL_BROADCAST", "255.255.255.255"),
         power_on_order=parse_order(env, "POWER_ON_ORDER", POWER_ON_METHODS, problems),
         power_off_order=parse_order(env, "POWER_OFF_ORDER", POWER_OFF_METHODS, problems),
+        ipmi_sensors=_bool(env, "IPMI_SENSORS", True, problems),
         backup_truenas_url=_str(env, "BACKUP_TRUENAS_URL"),
         backup_truenas_api_key=_str(env, "BACKUP_TRUENAS_API_KEY"),
         backup_truenas_verify_tls=_bool(env, "BACKUP_TRUENAS_VERIFY_TLS", False, problems),
@@ -302,6 +321,8 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         replication_retries=_int(env, "REPLICATION_RETRIES", 1, problems),
         retry_wait=_int(env, "RETRY_WAIT", 300, problems),
         replication_timeout=_int(env, "REPLICATION_TIMEOUT", 43200, problems, minimum=60),
+        verify_replication=_bool(env, "VERIFY_REPLICATION", True, problems),
+        ups_check=_bool(env, "UPS_CHECK", True, problems),
         boot_timeout=_int(env, "BOOT_TIMEOUT", 900, problems, minimum=10),
         settle_seconds=_int(env, "SETTLE_SECONDS", 120, problems),
         shutdown_timeout=_int(env, "SHUTDOWN_TIMEOUT", 900, problems, minimum=10),
@@ -313,6 +334,7 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         matrix_access_token=_str(env, "MATRIX_ACCESS_TOKEN"),
         matrix_room_id=_str(env, "MATRIX_ROOM_ID"),
         matrix_verify_tls=_bool(env, "MATRIX_VERIFY_TLS", True, problems),
+        matrix_command_users=parse_list(env.get("MATRIX_COMMAND_USERS", "")),
         data_dir=_str(env, "DATA_DIR", DEFAULT_DATA_DIR),
         log_level=_str(env, "LOG_LEVEL", "info").lower(),
     )
@@ -358,6 +380,12 @@ def load(env: Mapping[str, str] | None = None) -> tuple[Settings, list[str]]:
         problems.append("MATRIX_HOMESERVER_URL must start with https:// (http:// only on a trusted LAN)")
     if s.matrix_room_id and not s.matrix_room_id.startswith("!"):
         problems.append(f"MATRIX_ROOM_ID must be a room ID starting with '!', not '{s.matrix_room_id}' (an #alias won't do)")
+
+    for user in s.matrix_command_users:
+        if not re.match(r"^@[^:\s]+:\S+$", user):
+            problems.append(f"MATRIX_COMMAND_USERS: '{user}' is not a Matrix user ID like @soul:example.org")
+    if s.matrix_command_users and not s.has_matrix:
+        problems.append("MATRIX_COMMAND_USERS needs the Matrix settings (MATRIX_HOMESERVER_URL, MATRIX_ACCESS_TOKEN, MATRIX_ROOM_ID)")
 
     if not s.power_on_methods:
         problems.append(

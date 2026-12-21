@@ -32,10 +32,11 @@ services:
       # (BACKUP_TRUENAS_URL and BACKUP_TRUENAS_API_KEY in .env).
       # SCRUB_SCHEDULE: "0 1 1 * *"
 
-    # The run in progress (one small file), so a run cut off by a reboot of
+    # Three small files: the run in progress, so a run cut off by a reboot of
     # the primary (say, mid-scrub) is resumed when the container starts
-    # again. Nothing else is stored. A named volume, so Docker gives it to
-    # the container's user (uid 10001) without a chown.
+    # again; the run history the report's trends come from; and when a Matrix
+    # !wake ends. A named volume, so Docker gives it to the container's user
+    # (uid 10001) without a chown.
     volumes:
       - data:/data
 

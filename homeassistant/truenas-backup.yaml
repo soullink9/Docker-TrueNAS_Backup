@@ -2,9 +2,9 @@
 # of the name, because Home Assistant has no version field for blueprints, so
 # the blueprint list shows it. Change it only when this file changes.
 blueprint:
-  name: TrueNAS backup alerts v0.4.0
+  name: TrueNAS backup alerts v2026.12.20
   description: >-
-    Version 0.4.0. Alerts for Docker-TrueNAS_Backup. The container posts the
+    Version 2026.12.20. Alerts for Docker-TrueNAS_Backup. The container posts the
     result of every backup and scrub, with the backup box's pool and SMART
     health, to this automation's webhook. Failures (a failed replication, a
     scrub that found errors) and warnings (a nearly full pool, a SMART
@@ -16,6 +16,10 @@ blueprint:
     succeeded within the number of days you pick, so you hear about backups
     that never happened at all (backup box never powered on, primary down,
     app stopped, container crashed).
+
+
+    Every result is also passed on as a truenas_backup_result event, for the
+    dashboard sensors in truenas-backup-sensors.yaml.
 
 
     Set HA_WEBHOOK_URL in the container to
@@ -120,6 +124,21 @@ variables:
   last_success: "{{ state_attr(helper, 'timestamp') | float(0) if has_helper else 0 }}"
 
 actions:
+  # Pass every result on as an event: a webhook feeds only one automation,
+  # so this is how the sensors in truenas-backup-sensors.yaml see it.
+  - if:
+      - condition: trigger
+        id: result
+    then:
+      - event: truenas_backup_result
+        event_data:
+          status: "{{ status }}"
+          title: "{{ title }}"
+          message: "{{ message }}"
+          backed_up: "{{ backed_up }}"
+          target: "{{ payload.get('target', '') }}"
+          details: "{{ payload.get('details', {}) }}"
+
   # Record every completed backup for the missed-run check, whatever else
   # the run reported (a scrub or health warning doesn't make it missed).
   - if:

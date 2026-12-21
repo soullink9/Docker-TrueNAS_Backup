@@ -1,0 +1,94 @@
+# TrueNAS Backup: dashboard sensors for Home Assistant 2026.11 or later.
+#
+# A package: save it as /config/packages/truenas_backup.yaml and make sure
+# configuration.yaml loads packages, for example
+#
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# then restart Home Assistant. It needs the "TrueNAS backup alerts"
+# blueprint (truenas-backup.yaml, v2026.12.20 or later) in use: the blueprint
+# receives the container's webhook and passes each result on as a
+# truenas_backup_result event, which these sensors read. Nothing here talks
+# to the container. Step by step: docs/Home-Assistant.md.
+
+template:
+
+  # The last result, whatever it was (a test message aside).
+  - triggers:
+      - trigger: event
+        event_type: truenas_backup_result
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.status != 'test' }}"
+    sensor:
+      - name: TrueNAS backup last result
+        unique_id: truenas_backup_last_result
+        icon: mdi:backup-restore
+        # success, warning or failure
+        state: "{{ trigger.event.data.status }}"
+        attributes:
+          title: "{{ trigger.event.data.title }}"
+          message: "{{ trigger.event.data.message }}"
+          jobs: "{{ trigger.event.data.details.get('jobs', []) | join(' and ') }}"
+          postponed: "{{ trigger.event.data.details.get('postponed', false) }}"
+          finished: "{{ now().isoformat() }}"
+
+  # When a backup last completed (every replication finished).
+  - triggers:
+      - trigger: event
+        event_type: truenas_backup_result
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.event.data.backed_up is true }}"
+    sensor:
+      - name: TrueNAS backup last success
+        unique_id: truenas_backup_last_success
+        device_class: timestamp
+        state: "{{ now().isoformat() }}"
+
+  # The figures of a run that went ahead (not one postponed by the UPS check).
+  - triggers:
+      - trigger: event
+        event_type: truenas_backup_result
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.event.data.status != 'test'
+             and trigger.event.data.details.get('duration_seconds') is not none }}
+    sensor:
+      - name: TrueNAS backup run time
+        unique_id: truenas_backup_run_time
+        device_class: duration
+        unit_of_measurement: min
+        state_class: measurement
+        state: "{{ (trigger.event.data.details.duration_seconds / 60) | round(1) }}"
+
+      - name: TrueNAS backup verified datasets
+        unique_id: truenas_backup_verified_datasets
+        icon: mdi:check-decagram
+        state: "{{ trigger.event.data.details.get('verified_datasets', 0) }}"
+
+      # The fullest pool on the backup box; every pool is in the attributes.
+      - name: TrueNAS backup pool used
+        unique_id: truenas_backup_pool_used
+        icon: mdi:database
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: >-
+          {% set used = trigger.event.data.details.get('pools', []) | map(attribute='used_percent') | list %}
+          {{ used | max if used else none }}
+        attributes:
+          pools: "{{ trigger.event.data.details.get('pools', []) }}"
+
+      # The soonest any pool will be full at its recent growth; unknown
+      # while there is too little history or nothing is growing.
+      - name: TrueNAS backup pool full in
+        unique_id: truenas_backup_pool_full_in
+        icon: mdi:calendar-clock
+        device_class: duration
+        unit_of_measurement: d
+        state: >-
+          {% set weeks = trigger.event.data.details.get('pools', [])
+             | map(attribute='full_in_weeks') | select('number') | list %}
+          {{ (weeks | min * 7) | round(0) if weeks else none }}

@@ -3,17 +3,24 @@ Sends the result of a run to Home Assistant and/or a Matrix room. Each
 channel is optional and is used when its settings are set.
 
 Home Assistant gets a JSON body on its webhook: {"status", "title",
-"message", "backed_up", "source", "target"}. status is success, failure,
-warning or test. backed_up is true when every replication finished, even if
-the run ends in a warning (say, a nearly full pool). The blueprint in
-homeassistant/truenas-backup.yaml pushes everything except success to a
-phone, and records backed_up runs so a missed backup can be noticed.
+"message", "backed_up", "source", "target", "details"}. status is success,
+failure, warning or test. backed_up is true when every replication finished,
+even if the run ends in a warning (say, a nearly full pool). details holds
+figures for dashboards: jobs, duration_seconds, verified_datasets, postponed,
+and per pool name, used_percent, free_bytes and full_in_weeks. The blueprint
+in homeassistant/truenas-backup.yaml pushes everything except success to a
+phone, records backed_up runs so a missed backup can be noticed, and passes
+the result on as a truenas_backup_result event for the sensors in
+homeassistant/truenas-backup-sensors.yaml.
 
 Matrix gets an m.room.message in one room, posted by a bot account through
 the Client-Server API (docs/Matrix.md). It is laid out for a phone (Element X):
 a status line with an emoji, then short bullet lists. Success is sent as an
 m.notice, which Matrix's default push rules don't push, so only failures,
 warnings and tests buzz the phone; every result still shows in the room.
+
+Matrix also carries the answers to commands sent in the room (commands.py),
+as quiet m.notice messages (say()).
 
 Both channels retry three times, 5 seconds apart, and never raise.
 """
@@ -51,7 +58,8 @@ class Notifier:
         self._open = opener
         self._sleep = sleep
 
-    def payload(self, status: str, title: str, message: str, backed_up: bool = False) -> dict:
+    def payload(self, status: str, title: str, message: str, backed_up: bool = False,
+                details: dict | None = None) -> dict:
         """The Home Assistant webhook's JSON body."""
         return {
             "status": status,
@@ -60,9 +68,11 @@ class Notifier:
             "backed_up": backed_up,
             "source": socket.gethostname(),
             "target": self.s.display_name,
+            "details": details or {},
         }
 
-    def send(self, status: str, title: str, message: str, backed_up: bool = False) -> bool:
+    def send(self, status: str, title: str, message: str, backed_up: bool = False,
+             details: dict | None = None) -> bool:
         """Sends to every configured channel; True when all of them got it."""
 
         channels = []
@@ -76,21 +86,33 @@ class Notifier:
             return False
 
         # A list, not a generator: one channel failing must not skip the next.
-        return all([channel(status, title, message, backed_up) for channel in channels])
+        return all([channel(status, title, message, backed_up, details) for channel in channels])
+
+    def say(self, text: str) -> bool:
+        """Posts a plain answer to a command in the Matrix room, quietly."""
+
+        if not self.s.has_matrix:
+            return False
+        return self._matrix_post({"msgtype": "m.notice", "body": text}, "reply")
 
     # ---- the channels ----------------------------------------------------------
 
-    def _home_assistant(self, status: str, title: str, message: str, backed_up: bool) -> bool:
+    def _home_assistant(self, status: str, title: str, message: str, backed_up: bool,
+                        details: dict | None) -> bool:
 
         request = urllib.request.Request(
             self.s.ha_webhook_url,
-            data=json.dumps(self.payload(status, title, message, backed_up)).encode(),
+            data=json.dumps(self.payload(status, title, message, backed_up, details)).encode(),
             method="POST",
             headers={"Content-Type": "application/json"},
         )
         return self._deliver(request, "Home Assistant", status, self.s.ha_verify_tls)
 
-    def _matrix(self, status: str, title: str, message: str, backed_up: bool) -> bool:
+    def _matrix(self, status: str, title: str, message: str, backed_up: bool,
+                details: dict | None) -> bool:
+        return self._matrix_post(matrix_message(status, title, message, self.s.display_name), status)
+
+    def _matrix_post(self, content: dict, status: str) -> bool:
 
         # One transaction ID for every try: if a try reached the homeserver
         # but its answer was lost, the retry is not posted a second time.
@@ -100,7 +122,7 @@ class Notifier:
 
         request = urllib.request.Request(
             url,
-            data=json.dumps(matrix_message(status, title, message, self.s.display_name)).encode(),
+            data=json.dumps(content).encode(),
             method="PUT",
             headers={
                 "Content-Type": "application/json",
@@ -112,11 +134,7 @@ class Notifier:
     def _deliver(self, request: urllib.request.Request, name: str, status: str, verify_tls: bool) -> bool:
         """Sends one request, retrying network errors and busy servers."""
 
-        context = None
-        if not verify_tls:
-            context = ssl.create_default_context()
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
+        context = tls_context(verify_tls)
 
         for attempt in range(1, ATTEMPTS + 1):
             try:
@@ -137,6 +155,17 @@ class Notifier:
                 self._sleep(RETRY_WAIT)
 
         return False
+
+
+def tls_context(verify_tls: bool) -> ssl.SSLContext | None:
+    """None (Python's default checks) or, for a self-signed certificate, no checks."""
+
+    if verify_tls:
+        return None
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    return context
 
 
 # ---- the Matrix message ----------------------------------------------------------

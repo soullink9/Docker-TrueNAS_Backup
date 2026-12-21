@@ -11,6 +11,7 @@
 | 0.5.0 | All pools scrub at once; interrupted runs resume after a restart |
 | 2026.11.30 | Date versions; hardened image (unprivileged, read-only, no capabilities); `_FILE` secrets; pinned builds; shared CI scripts and release checks |
 | 2026.12.13 | Matrix notifications, laid out for Element X |
+| 2026.12.20 | Replication verified from the snapshots; run history with growth and fill forecast; BMC sensors and event log; UPS-aware postponing; Matrix commands; Home Assistant dashboard sensors |
 
 ## Planned
 

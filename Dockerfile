@@ -35,7 +35,7 @@ COPY VERSION .
 COPY app/ ./
 
 # A fixed unprivileged user. /data is the one writable place (the journal of
-# the run in progress); /tmp is a tmpfs in compose. Everything else is
+# the run in progress, the run history); /tmp is a tmpfs in compose. Everything else is
 # read-only at run time, so the image runs with read_only: true.
 RUN adduser -S -D -H -u 10001 -G nogroup -s /sbin/nologin backup \
     && mkdir -p /data \

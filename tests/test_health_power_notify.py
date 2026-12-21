@@ -270,6 +270,24 @@ class MatrixTest(unittest.TestCase):
         self.assertEqual(len(set(urls)), 1)
         self.assertEqual(len(urls), 3)
 
+    def test_details_for_the_sensors(self):
+        s, _ = settings.load(dict(ENV, HA_WEBHOOK_URL="", **MATRIX))
+        body = Notifier(s).payload("success", "T", "M", True, {"duration_seconds": 60})
+        self.assertEqual(body["details"], {"duration_seconds": 60})
+        self.assertEqual(Notifier(s).payload("test", "T", "M")["details"], {})
+
+    def test_command_answers_are_quiet_notices(self):
+        s, _ = settings.load(dict(ENV, **MATRIX))
+        seen = []
+
+        def opener(request, timeout, context):
+            seen.append(request)
+            return Answer()
+
+        self.assertTrue(Notifier(s, opener=opener).say("Backup starting."))
+        self.assertEqual(len(seen), 1)                       # Matrix only, not Home Assistant
+        self.assertEqual(json.loads(seen[0].data), {"msgtype": "m.notice", "body": "Backup starting."})
+
 
 if __name__ == "__main__":
     unittest.main()

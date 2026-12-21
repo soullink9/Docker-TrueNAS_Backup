@@ -42,6 +42,7 @@ Set either `NAME` or `NAME_FILE`, not both: that is reported as a setting proble
 | `CHECK_PORT` | `22` | The port that answers once the box has booted. |
 | `BACKUP_POOLS` | empty (all) | Pools to scrub and report on, comma-separated. |
 | `SPACE_WARN_PERCENT` | `80` | Warn when a pool is at least this full. `0` turns it off. |
+| `FULL_WARN_WEEKS` | `12` | Warn when a pool will be full within this many weeks at its recent growth (a straight line through the last 90 days of runs; needs three runs over two weeks). `0` turns the warning off; the forecast still shows in the report. |
 | `SCRUB_TIMEOUT` | `172800` | Seconds (48 h) before a scrub still running counts as failed. All pools scrub at once, so it is about the biggest pool. The box is left on under it. |
 
 ## Power on and shut down
@@ -51,6 +52,7 @@ Set either `NAME` or `NAME_FILE`, not both: that is reported as a setting proble
 | `POWER_ON_ORDER` | `ipmi,wol` | Power-on methods to try, in order. Unconfigured ones are skipped. |
 | `POWER_OFF_ORDER` | `api,ipmi` | Shutdown methods to try, in order. Unconfigured ones are skipped. |
 | `IPMI_HOST`, `IPMI_USER`, `IPMI_PASSWORD` | empty | Optional. The BMC's IP and an Operator user; all three or none. |
+| `IPMI_SENSORS` | `true` | With IPMI, read the BMC's sensors and new event-log entries during each run ([Services](Services.md#the-bmcs-hardware-check)). `false` turns it off. |
 | `WOL_MAC`, `WOL_BROADCAST` | empty, `255.255.255.255` | Optional Wake-on-LAN. Use your LAN's broadcast, e.g. `192.168.1.255`. |
 | `BACKUP_TRUENAS_URL`, `BACKUP_TRUENAS_API_KEY` | empty | Optional but recommended. The backup box's own API: `wss://<backup-box-IP>/api/current` and a key made on the backup box. Both or neither. Needed for `api` shutdown, scrubs and the health report. |
 | `BACKUP_TRUENAS_VERIFY_TLS` | `false` | `true` only if the backup box has a trusted certificate. |
@@ -66,6 +68,7 @@ Set either `NAME` or `NAME_FILE`, not both: that is reported as a setting proble
 | `REPLICATION_RETRIES` | `1` | Retries for a failed task. |
 | `RETRY_WAIT` | `300` | Seconds between tries. |
 | `REPLICATION_TIMEOUT` | `43200` | Seconds (12 h) before a task still running counts as failed. It is never stopped, and the box is never powered off under it. |
+| `VERIFY_REPLICATION` | `true` | After each task, check that the newest snapshot of every source dataset reached the target; a missing one fails the task ([Services](Services.md#checking-that-the-copy-landed)). Needs the backup box's API for push tasks. |
 
 ## Timing and behaviour
 
@@ -76,6 +79,7 @@ Set either `NAME` or `NAME_FILE`, not both: that is reported as a setting proble
 | `SHUTDOWN_TIMEOUT` | `900` | Seconds to wait for the box to be off (IPMI power status, else no longer answering). |
 | `SHUTDOWN_ON_FAILURE` | `false` | `true` powers the box off even after a failed replication. `false` leaves it on so you can look. |
 | `SHUTDOWN_IF_ALREADY_ON` | `false` | `true` powers the box off at the end even if it was already on when the run started. |
+| `UPS_CHECK` | `true` | Postpone a run while the primary's UPS is on battery (TrueNAS's UPS service must be set up on the primary). A scheduled run is tried again every 30 minutes, quietly, for up to 12 hours, then skipped with an alert. A run already under way carries on. |
 
 ## Home Assistant
 
@@ -94,6 +98,7 @@ Optional: set all three to post each result to a Matrix room as well (or instead
 | `MATRIX_ACCESS_TOKEN` | empty | The bot account's access token. A secret: `MATRIX_ACCESS_TOKEN_FILE` works too. |
 | `MATRIX_ROOM_ID` | empty | The room's ID, starting with `!` (not a `#` alias). The bot must be in the room. |
 | `MATRIX_VERIFY_TLS` | `true` | `false` only for HTTPS with a self-signed certificate. |
+| `MATRIX_COMMAND_USERS` | empty (off) | Matrix users allowed to send commands in the room, comma-separated full IDs such as `@soul:example.org`. See [Matrix](Matrix.md#commands). |
 
 ## The container
 
@@ -111,7 +116,15 @@ Everything goes to the container's output: `docker logs truenas-backup`. A run l
 
 ## The data folder
 
-`/data` holds one small file, `run.json`: the journal of the run in progress, removed when the run ends. Nothing else is stored, so there is nothing to back up. Compose mounts a named volume (`data`) there, which Docker hands to the container's user (uid 10001) by itself. If you bind-mount a host folder instead, make it writable by that user first: `chown 10001 <folder>`.
+`/data` holds three small files:
+
+| File | What it is |
+|------|------------|
+| `run.json` | The journal of the run in progress, removed when the run ends. |
+| `history.json` | The last 150 runs: when, what, the result, how long, and each pool's size and used space; and the newest BMC event-log entry already reported. The trends in the report come from it. Delete it to start the trends over. |
+| `wake.json` | When a Matrix `!wake` ends, so a restart still shuts the box down on time. Only while a `!wake` is on. |
+
+None of it is worth backing up: losing it only resets the trends. Compose mounts a named volume (`data`) there, which Docker hands to the container's user (uid 10001) by itself. If you bind-mount a host folder instead, make it writable by that user first: `chown 10001 <folder>`.
 
 ### Interruptions
 

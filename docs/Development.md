@@ -7,13 +7,18 @@ app/
   scheduler.py             container entry point: runs a cycle on BACKUP_SCHEDULE / SCRUB_SCHEDULE
   backup.py                one cycle (backup and/or scrub); also `docker exec ... backup` by hand
   health.py                the backup box's pool and SMART health, for the report
+  history.py               the run history in /data and the trends (growth, fill forecast, usual run time)
+  verify.py                checks a replication's newest snapshots reached the target
+  bmc.py                   the BMC's sensors and event log, from ipmitool's output
+  commands.py              Matrix room commands (!status, !backup, !wake ...)
   settings.py              environment variables (with _FILE and quote handling), checked at start
   cronspec.py              the cron-syntax schedule parser
   power.py                 power on/off: IPMI, Wake-on-LAN, the backup box's API
   truenas_api.py           TrueNAS JSON-RPC 2.0 WebSocket client
-  notify.py                Home Assistant webhook
+  notify.py                Home Assistant webhook and Matrix messages
   healthcheck.py           Docker health check
-homeassistant/             the Home Assistant blueprint (imported by URL) and its icon:
+homeassistant/             the Home Assistant blueprint (imported by URL), the sensors package
+                           (truenas-backup-sensors.yaml) and the blueprint's icon:
                            icon.svg (source), icon.png 256 px, icon@2x.png 512 px
 tests/                     unit tests (standard library unittest) and the release-script tests
 scripts/                   image and release helpers shared by every workflow
